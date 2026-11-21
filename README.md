@@ -163,7 +163,9 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
 | `app/providers/llm/gateway.py` | 대회 LLM 게이트웨이(OpenAI 호환) 호출, 결과 형식 검사, 빈 응답·형식 오류·일시 오류 1회 재요청(전체 240초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |
+| `app/features/memory/answering.py`, `prompts/ask_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거 |
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
+| `scripts/ask_eval.py` | 위 기억으로 정답 질문에 답하고 LLM이 채점 (질문 답변 품질 평가) |
 
 기본 모델은 `claude-sonnet-5-5`에 사고량 `low`입니다(`LLM_MODEL`, `LLM_REASONING_EFFORT`). Opus는 답보다 숨은 사고 토큰이 10배 넘게 나와 비용의 약 90%를 차지했고, Sonnet low는 비용이 약 15분의 1이면서 정보 찾기 점수는 비슷하거나 높았습니다. `LLM_API_KEY`는 팀 공유 키라 `.env`에만 넣고 커밋하지 않습니다.
 
@@ -217,6 +219,24 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 - 추정 연결: 이름이 그 대화에 나오지 않았는데 이전 사람과 이은 경우입니다(사람 노드 `inferred_in`, 타임라인 `inferred`). 평가에서 잘못 합친 사람은 모두 이쪽이었으니, 화면에서 "같은 사람이 맞나요?"처럼 확인을 받으면 좋습니다.
 - `as_of`보다 기한이 이른 남은 약속을 기한 지남으로 표시합니다. 비우면 오늘(한국 날짜)입니다.
 - 권한: backend는 사용자가 볼 수 있는 대화만 `memory.conversations`에 넣습니다. 사람·정보는 그대로 보내도 되고, 빠진 대화의 정보·참석 기록과 그 대화로 이어지는 완료·변경 연결은 ai가 지웁니다.
+
+### 질문 답변 API
+
+고객 상세 화면의 질문창("예산이 바뀌었나요?", "누가 결정하나요?")에 답합니다. 저장된 기억에 있는 사실만으로 답하고, 추천·조언(다음 행동 추천)은 하지 않습니다.
+
+| 경로 | 요청 | 응답 `data` |
+| ---- | ---- | ---- |
+| `POST /api/v1/memory/ask` | `company`, `question`(1~1000자), `memory`(`/graph`와 같음), `passages[]`(선택, 최대 10개: `id`, `text`), `as_of`(선택) | `model`, `answer`, `answerable`, `fact_ids[]`, `passage_ids[]` |
+
+1. 질문이 오면 지금처럼 `/embed-query` → pgvector 상위 10개 → `/rerank`로 원문 청크를 고르고, 위 몇 개의 `embed_text`를 `passages`로 보냅니다(정리된 정보에 빠진 말투·조건을 보충). 보내지 않아도 저장된 정보만으로 답합니다.
+2. `memory`에는 그 사용자가 볼 수 있는 대화와 그 고객사의 사람·정보 전부(바뀌기 전 정보 포함)를 넣습니다. 바뀐 정보는 지금 값과 이전 값을 함께, 약속은 할 사람·기한·완료 여부를 `as_of` 기준으로 답합니다.
+3. `fact_ids`·`passage_ids`는 답의 근거입니다. 화면에서 "근거 보기"로 정보의 `source_utterance_ids`(원문)나 청크로 이동할 수 있습니다.
+4. `answerable`이 `false`면 기록에 답이 없다는 뜻입니다(근거를 하나도 가리키지 못한 답도 `false`). 화면에서 "기록 없음"으로 구분해 보여 주세요.
+
+- LLM 1번 호출, 보통 5~20초, 질문 1개 약 30~50원(정가 기준).
+- 정보가 1000개를 넘으면 `413 MEMORY_TOO_LARGE`. 그 밖의 오류는 `/extract`와 같습니다(`502`, `503`, `422`).
+
+품질 평가: `python scripts/ask_eval.py`는 `memory_eval.py`가 만든 기억으로 시나리오의 정답 질문에 `/ask`와 같은 방식(볼 수 있는 대화만, 검색 상위 3개 발췌)으로 답한 뒤 LLM이 정답과 비교해 채점합니다. 시나리오 20개(5번째마다), 질문 131개에서 맞음 122개(93.1%), 일부 9개, 틀림 0개, 조언 섞임 0개였고, 근거에 정답 발화가 들어간 비율은 96/96, 볼 수 없는 대화를 묻는 질문 5개는 모두 "기록에서 찾을 수 없습니다"로 답했습니다. "일부"는 대부분 추출 단계에서 빠진 세부 정보 때문입니다.
 
 ## 로컬 실행
 
@@ -338,6 +358,7 @@ docker run --rm -p 8000:8000 --env-file <GROQ_API_KEY, HF_TOKEN, LLM_API_KEY만 
 | `POST /api/v1/memory/extract` | 대화 1건과 저장된 기억 | 200 (20~60초, 최대 약 480초) |
 | `POST /api/v1/memory/graph` | 저장된 기억 | 200 |
 | `POST /api/v1/memory/timeline` | 저장된 기억 | 200 |
+| `POST /api/v1/memory/ask` | 질문과 저장된 기억 | 200 (5~20초) |
 
 구현 상태:
 
@@ -355,6 +376,7 @@ docker run --rm -p 8000:8000 --env-file <GROQ_API_KEY, HF_TOKEN, LLM_API_KEY만 
 | `api/v1/memory.py`, `features/memory/service.py`, `providers/rerank/` (대화 기억 API) | 구현 |
 | `features/memory/extraction.py`, `relations.py`, `providers/llm/`, `scripts/memory_eval.py` (핵심 정보 추출·관계 기억·관계도) | 구현 (로컬 더미 데이터) |
 | `api/v1/memory.py` `/extract` (정보 추출 API), `/graph`·`/timeline` (관계도·관계 타임라인 API) | 구현 |
+| `api/v1/memory.py` `/ask` (질문 답변 API) | 구현 |
 | pgvector 저장·검색 (backend) | 미구현 |
 
 "나" 판정 기준값 `VOICE_MATCH_THRESHOLD`(코사인 유사도)는 기본 0.5입니다. 실제 회의 녹음에서 사용자는 약 0.84, 다른 사람은 약 0.2였습니다(녹음 2개, 한 사람 기준).
