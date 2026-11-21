@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.schemas.voice import Utterance
 
@@ -234,6 +234,47 @@ class ExtractResult(BaseModel):
     # (a person seen again, a promise now done, a fact replaced by a newer one).
     people: list[Person]
     facts: list[MemoryFact]
+
+
+# POST /memory/ask: a question answered from the stored memory only, no advice.
+
+class AskPassage(BaseModel):
+    id: str = Field(min_length=1)
+    # A chunk's embed_text from backend's search, so the answer can use the original wording.
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class AskRequest(BaseModel):
+    company: str = Field(min_length=1)
+    question: QueryText
+    # Send only what the viewer may see; facts of conversations left out are dropped.
+    memory: MemoryState
+    passages: list[AskPassage] = Field(default=[], max_length=10)
+    # "Today" for questions like what is overdue; today in Korea when left out.
+    as_of: date | None = None
+
+
+# What the LLM returns. Every field is required so the structured output schema stays strict.
+class AskAnswer(BaseModel):
+    answer: str
+    answerable: bool  # false when the records do not hold the answer
+    fact_ids: list[str]  # facts the answer is based on
+    passage_ids: list[str]
+
+    @field_validator("fact_ids", "passage_ids", mode="before")
+    @classmethod
+    def none_is_empty(cls, value):
+        # Models sometimes answer null for "none", which would cost a retry.
+        return [] if value is None else value
+
+
+class AskResult(BaseModel):
+    model: str
+    answer: str
+    # false: the stored memory does not hold the answer; show the answer as "기록 없음".
+    answerable: bool
+    fact_ids: list[str]  # facts the answer is based on (their source_utterance_ids lead to the original)
+    passage_ids: list[str]
 
 
 # POST /memory/graph and /memory/timeline: drawn from the stored memory, no LLM call.

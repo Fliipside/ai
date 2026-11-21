@@ -3,17 +3,26 @@
 # /chunks: 대화 → 청크+벡터, /embed-query: 질문 → 벡터, /rerank: 검색 후보 재정렬
 # /extract: 대화 1건 + 지금까지의 기억 → 새로 생기거나 바뀐 사람·핵심 정보
 # /graph, /timeline: 저장된 기억 → 관계도(점과 선), 대화별 타임라인 (LLM 없음)
+# /ask: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답
 
 import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
-from app.features.memory.service import ExtractionService, MemoryService, relation_graph, relation_timeline
+from app.features.memory.service import (
+    AskService,
+    ExtractionService,
+    MemoryService,
+    relation_graph,
+    relation_timeline,
+)
 from app.providers.llm import create_llm
 from app.providers.rerank import create_reranker
 from app.providers.text_embedding import create_text_embedder
 from app.schemas.memory import (
+    AskRequest,
+    AskResult,
     ChunkRequest,
     ChunkResult,
     ExtractRequest,
@@ -37,16 +46,25 @@ def get_memory_service(request: Request) -> MemoryService:
     return MemoryService(create_text_embedder(settings), create_reranker(settings))
 
 
-def get_extraction_service(request: Request) -> ExtractionService:
-    # One gateway client per process; it is created on the first extraction.
+def app_llm(request: Request):
+    # One gateway client per process; it is created on the first call that needs it.
     state = request.app.state
     if getattr(state, "llm", None) is None:
         state.llm = create_llm(state.settings)
-    return ExtractionService(state.llm)
+    return state.llm
+
+
+def get_extraction_service(request: Request) -> ExtractionService:
+    return ExtractionService(app_llm(request))
+
+
+def get_ask_service(request: Request) -> AskService:
+    return AskService(app_llm(request))
 
 
 Service = Annotated[MemoryService, Depends(get_memory_service)]
 Extraction = Annotated[ExtractionService, Depends(get_extraction_service)]
+Ask = Annotated[AskService, Depends(get_ask_service)]
 
 
 @router.post("/chunks", response_model=ApiResponse[ChunkResult])
@@ -85,3 +103,9 @@ async def graph(body: RelationRequest) -> ApiResponse[RelationGraph]:
 async def timeline(body: RelationRequest) -> ApiResponse[Timeline]:
     # Stored memory -> what happened in each conversation, then the promises still open.
     return ApiResponse[Timeline].ok(await asyncio.to_thread(relation_timeline, body))
+
+
+@router.post("/ask", response_model=ApiResponse[AskResult])
+async def ask(body: AskRequest, service: Ask) -> ApiResponse[AskResult]:
+    # One LLM call, usually 5-20 seconds. Answers only from the stored memory and passages, no advice.
+    return ApiResponse[AskResult].ok(await asyncio.to_thread(service.ask, body))
