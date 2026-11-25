@@ -6,6 +6,7 @@
 # /ask: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -38,6 +39,14 @@ from app.schemas.memory import (
 from app.schemas.response import ApiResponse
 
 router = APIRouter()
+
+# /extract and /ask wait on the LLM for up to minutes. On the shared default pool (CPU count + 4
+# threads) a few of them would block /chunks, /embed-query and voice analysis meanwhile.
+LLM_THREADS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="llm")
+
+
+async def on_llm_thread(func, body):
+    return await asyncio.get_running_loop().run_in_executor(LLM_THREADS, func, body)
 
 
 def get_memory_service(request: Request) -> MemoryService:
@@ -91,7 +100,7 @@ async def rerank(body: RerankRequest, service: Service) -> ApiResponse[RerankRes
 async def extract(body: ExtractRequest, service: Extraction) -> ApiResponse[ExtractResult]:
     # One LLM call, plus a second that matches speakers when people are already known; usually
     # 20-60 seconds. Backend should run it after saving the analysis.
-    return ApiResponse[ExtractResult].ok(await asyncio.to_thread(service.extract, body))
+    return ApiResponse[ExtractResult].ok(await on_llm_thread(service.extract, body))
 
 
 @router.post("/graph", response_model=ApiResponse[RelationGraph])
@@ -110,4 +119,4 @@ async def timeline(body: RelationRequest) -> ApiResponse[Timeline]:
 @router.post("/ask", response_model=ApiResponse[AskResult])
 async def ask(body: AskRequest, service: Ask) -> ApiResponse[AskResult]:
     # One LLM call, usually 5-20 seconds. Answers only from the stored memory and passages, no advice.
-    return ApiResponse[AskResult].ok(await asyncio.to_thread(service.ask, body))
+    return ApiResponse[AskResult].ok(await on_llm_thread(service.ask, body))
