@@ -108,6 +108,8 @@ def test_chunks_empty_conversation(client, embedder) -> None:
     {"utterances": [utterance(0, "네") | {"role": "boss"}]},
     {"utterances": [utterance(0, "네")], "context": CONTEXT | {"kind": "email"}},
     {"utterances": [{"start": 0, "end": 1, "speaker": "S", "role": "me", "text": "id 없음"}]},
+    # Past the last date Python can hold once turned into Korean time.
+    {"utterances": [utterance(0, "네")], "context": CONTEXT | {"occurred_at": "9999-12-31T23:59:00-12:00"}},
 ])
 def test_chunks_rejects_invalid_request(client, body) -> None:
     response = client.post("/api/v1/memory/chunks", json=body)

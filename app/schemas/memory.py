@@ -26,7 +26,11 @@ def korean_time(value: datetime) -> datetime:
     # Dates shown to the LLM and on screens ("내일까지" resolved from the conversation day) are
     # Korean days, where the recordings are made. backend keeps times in UTC, so a meeting at
     # 08:30 KST arrives as 23:30 the day before; a time without an offset is read as Korean time.
-    return value.replace(tzinfo=KST) if value.tzinfo is None else value.astimezone(KST)
+    try:
+        return value.replace(tzinfo=KST) if value.tzinfo is None else value.astimezone(KST)
+    except OverflowError as exc:
+        # e.g. 9999-12-31T23:59-12:00 is past the last date Python can hold in Korean time.
+        raise ValueError("time is out of range") from exc
 
 
 ConversationTime = Annotated[datetime, AfterValidator(korean_time)]
