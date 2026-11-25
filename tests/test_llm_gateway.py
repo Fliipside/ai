@@ -252,3 +252,15 @@ def test_reply_values_stay_out_of_logs_and_errors(caplog) -> None:
     assert "박지훈" not in error.value.message and "높음" not in error.value.message
     assert "박지훈" not in caplog.text and "높음" not in caplog.text
     assert "높음" not in llm.sent[1][-1]["content"]
+
+
+def test_extraction_gets_longer_limits_than_ask() -> None:
+    # An hour-long meeting took up to 160 seconds a call and about 13,000 characters of reply.
+    from app.core.config import Settings
+    from app.providers.llm import create_llm
+
+    settings = Settings(llm_api_key="test")
+    ask, extraction = create_llm(settings), create_llm(settings, extraction=True)
+
+    assert (ask.call_timeout, ask.total_timeout, ask.max_tokens) == (120, 240, 4096)
+    assert (extraction.call_timeout, extraction.total_timeout, extraction.max_tokens) == (420, 600, 16000)

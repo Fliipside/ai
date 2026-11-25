@@ -60,7 +60,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://gateway.aitestbed.kr/v1"
     llm_model: str = "claude-sonnet-5-5"
     # Passed to the gateway as reasoning_effort (low | medium | high); empty = model default.
-    # low keeps hidden reasoning tokens, which were ~90% of the bill on Opus, near zero.
+    # low keeps hidden reasoning small on short conversations (it was ~90% of the bill on Opus at
+    # the default); an hour-long meeting still used about 11,000 reasoning tokens.
     llm_reasoning_effort: str | None = "low"
 
 

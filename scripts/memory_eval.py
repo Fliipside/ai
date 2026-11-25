@@ -43,6 +43,7 @@ from app.features.memory.relations import (  # noqa: E402
     build_graph,
     open_promises,
 )
+from app.providers.llm import EXTRACTION_LIMITS  # noqa: E402
 from app.providers.llm.gateway import GatewayLLM  # noqa: E402
 from app.schemas.memory import CompanyMemory, Conversation, MemoryFact, Person  # noqa: E402
 
@@ -478,7 +479,8 @@ def main() -> None:
         settings = get_settings()
         model = args.model or settings.llm_model
         effort = args.effort or settings.llm_reasoning_effort
-        gateway = GatewayLLM(settings.llm_api_key.get_secret_value(), model, settings.llm_base_url, effort)
+        gateway = GatewayLLM(settings.llm_api_key.get_secret_value(), model, settings.llm_base_url, effort,
+                             **EXTRACTION_LIMITS)
         llm = CachedLLM(gateway, args.out / "extractions" / gateway.name.split(":", 1)[1].replace(":", "-"))
     label = "gold" if args.gold else llm.name.split(":", 1)[1].replace(":", "-")
     out_dir = args.out / label

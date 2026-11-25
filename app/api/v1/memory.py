@@ -46,16 +46,18 @@ def get_memory_service(request: Request) -> MemoryService:
     return MemoryService(create_text_embedder(settings), create_reranker(settings))
 
 
-def app_llm(request: Request):
-    # One gateway client per process; it is created on the first call that needs it.
+def app_llm(request: Request, extraction: bool = False):
+    # One gateway client per use per process, created on the first call that needs it.
+    # Extraction gets longer limits (see EXTRACTION_LIMITS); /ask keeps the short ones.
     state = request.app.state
-    if getattr(state, "llm", None) is None:
-        state.llm = create_llm(state.settings)
-    return state.llm
+    name = "extraction_llm" if extraction else "llm"
+    if getattr(state, name, None) is None:
+        setattr(state, name, create_llm(state.settings, extraction=extraction))
+    return getattr(state, name)
 
 
 def get_extraction_service(request: Request) -> ExtractionService:
-    return ExtractionService(app_llm(request))
+    return ExtractionService(app_llm(request, extraction=True))
 
 
 def get_ask_service(request: Request) -> AskService:
