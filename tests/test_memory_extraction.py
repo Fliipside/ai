@@ -596,3 +596,17 @@ def test_late_conversation_becomes_what_the_newer_fact_replaced() -> None:
     facts = {f.id: f for f in memory.facts}
     assert (facts["I3-F01"].superseded_by, facts["I2-F01"].supersedes) == ("I2-F01", "I3-F01")
     assert facts["I2-F01"].superseded_by is None
+
+
+def test_without_a_voiceprint_the_prompt_asks_who_our_salesperson_is() -> None:
+    from app.features.memory.extraction import NO_SELLER_NOTE
+
+    unknown = conversation("I1", 7, [("A", "unknown", "견적은 목요일까지 보내드릴게요."), ("B", "unknown", "네 기다릴게요.")])
+    llm = FakeLLM()
+    MemoryBuilder(llm).build("누리정밀", [unknown])
+    known = FakeLLM()
+    MemoryBuilder(known).build("누리정밀", [FIRST])
+
+    assert NO_SELLER_NOTE in llm.prompts[0]
+    # Conversations where the user's voice was recognized keep the prompt they had.
+    assert NO_SELLER_NOTE not in known.prompts[0]
