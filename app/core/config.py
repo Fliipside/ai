@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     text_embedding_model: str = "BAAI/bge-m3"
     # Cross-encoder that reorders the top pgvector matches.
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    # Load both search models in the background at startup, so the first search after a deploy
+    # does not wait for them (about 2 GB each, downloaded on the first run).
+    memory_preload_models: bool = False
 
     # LLM that extracts key information from conversations (OpenAI-compatible gateway).
     llm_api_key: SecretStr = SecretStr("")

@@ -83,7 +83,7 @@ python scripts/voice_benchmark.py data/voice/*.m4a \
 질문 ──▶ 임베딩 ──▶ 고객사·권한 필터 후 코사인 유사도 상위 10개 ──▶ 재정렬 ──▶ 근거 발화와 시점
 ```
 
-임베딩 모델은 `TEXT_EMBEDDING_MODEL`, 재정렬 모델은 `RERANK_MODEL`(기본 `BAAI/bge-reranker-v2-m3`)로 바꿀 수 있으며, 서로 다른 모델로 만든 벡터는 비교할 수 없습니다. 벡터 저장과 SQL 검색은 backend가 담당하고, 이 서비스는 청크 생성·임베딩·재정렬을 맡습니다. 두 모델은 첫 요청 때 한 번 불러오므로 첫 응답만 10초 안팎 걸립니다.
+임베딩 모델은 `TEXT_EMBEDDING_MODEL`, 재정렬 모델은 `RERANK_MODEL`(기본 `BAAI/bge-reranker-v2-m3`)로 바꿀 수 있으며, 서로 다른 모델로 만든 벡터는 비교할 수 없습니다. 벡터 저장과 SQL 검색은 backend가 담당하고, 이 서비스는 청크 생성·임베딩·재정렬을 맡습니다. `MEMORY_PRELOAD_MODELS=true`(운영 설정)이면 서버가 시작할 때 두 모델을 뒤에서 미리 불러옵니다. 아니면 첫 요청 때 불러오므로 첫 응답이 10초 안팎(모델을 처음 받는 서버는 약 4.6GB를 받느라 몇 분) 걸립니다. 동시에 여러 요청이 와도 모델은 한 번만 불러옵니다. 글은 1024토큰(약 1,500자)까지만 읽고 넘는 부분은 잘라서 계산합니다(청크는 보통 500자 안팎이라 영향 없음).
 
 ### 대화 기억 API
 
@@ -314,11 +314,12 @@ compose 프로젝트는 달라도 ai 컨테이너가 backend의 Docker 네트워
 | ---- | ---- | ---- |
 | `GROQ_API_KEY` | (비밀값) | Groq Whisper STT. `env_file`로 주입 |
 | `HF_TOKEN` | (비밀값) | pyannote 모델 다운로드. `pyannote/speaker-diarization-community-1` 약관에 동의한 계정의 토큰. `env_file`로 주입 |
-| `LLM_API_KEY` | (비밀값) | 정보 추출(`/memory/extract`)용 LLM 게이트웨이 키. 없으면 `/extract`만 503. `env_file`로 주입 |
+| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 게이트웨이 키. 없으면 이 둘만 503. `env_file`로 주입 |
 | `DIARIZATION_ENGINE` | `pyannote` | 이미지에 pyannote만 들어 있음 |
-| `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 모델을 불러와 첫 요청이 기다리지 않게 함 |
+| `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 음성 모델을 불러와 첫 요청이 기다리지 않게 함 |
+| `MEMORY_PRELOAD_MODELS` | `true` (권장) | 시작할 때 대화 기억 검색 모델(임베딩·재정렬)을 뒤에서 불러옴. `/health`는 기다리지 않음 |
 
-- 모델 캐시: 이미지가 `HF_HUB_CACHE=/models/huggingface`로 고정합니다. `/models`에 볼륨을 붙여 컨테이너를 다시 만들어도 모델을 유지합니다. 음성 모델은 약 32MB이고, 대화 기억의 임베딩·재정렬 모델(bge-m3, bge-reranker-v2-m3, 각 약 2.3GB)은 `/chunks`·`/embed-query`·`/rerank`를 처음 부를 때 받습니다. `/extract`·`/graph`·`/timeline`은 이 모델이 필요 없습니다. `ENV_FILE`에는 `HF_HUB_CACHE`를 적지 않습니다(적으면 이미지 값을 덮어씁니다).
+- 모델 캐시: 이미지가 `HF_HUB_CACHE=/models/huggingface`로 고정합니다. `/models`에 볼륨을 붙여 컨테이너를 다시 만들어도 모델을 유지합니다. 음성 모델은 약 32MB이고, 대화 기억의 임베딩·재정렬 모델(bge-m3, bge-reranker-v2-m3, 각 약 2.3GB)은 `MEMORY_PRELOAD_MODELS=true`이면 시작할 때 뒤에서, 아니면 `/chunks`·`/embed-query`·`/rerank`를 처음 부를 때 받습니다. `/extract`·`/graph`·`/timeline`은 이 모델이 필요 없습니다. `ENV_FILE`에는 `HF_HUB_CACHE`를 적지 않습니다(적으면 이미지 값을 덮어씁니다).
 - 상태 확인: `GET /health`. `VOICE_PRELOAD_MODELS=true`이면 모델을 불러온 뒤에 응답하기 시작합니다. 다만 모델 로드에 실패해도 200을 돌려주므로(음성 요청이 503 `DIARIZATION_NOT_CONFIGURED`로 알림), 배포 스크립트가 로그의 `Failed to preload voice models`를 따로 확인합니다.
 - 분석은 녹음 길이에 따라 몇 분 걸리므로 backend의 호출 timeout을 넉넉하게 둡니다.
 
