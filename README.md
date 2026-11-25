@@ -228,7 +228,7 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 | ---- | ---- | ---- |
 | `POST /api/v1/memory/ask` | `company`, `question`(1~1000자), `memory`(`/graph`와 같음), `passages[]`(선택, 최대 10개: `id`, `text`), `as_of`(선택) | `model`, `answer`, `answerable`, `fact_ids[]`, `passage_ids[]` |
 
-1. 질문이 오면 지금처럼 `/embed-query` → pgvector 상위 10개 → `/rerank`로 원문 청크를 고르고, 위 몇 개의 `embed_text`를 `passages`로 보냅니다(정리된 정보에 빠진 말투·조건을 보충). 보내지 않아도 저장된 정보만으로 답합니다.
+1. 질문이 오면 지금처럼 `/embed-query` → pgvector 상위 10개 → `/rerank`로 원문 청크를 고르고, 위 몇 개의 글을 `passages`로 보냅니다. 글은 `/rerank`에 보낸 것과 같이 원문에서 다시 만든 것입니다(정리된 정보에 빠진 말투·조건을 보충). 보내지 않아도 저장된 정보만으로 답합니다.
 2. `memory`에는 그 사용자가 볼 수 있는 대화와 그 고객사의 사람·정보 전부(바뀌기 전 정보 포함)를 넣습니다. 바뀐 정보는 지금 값과 이전 값을 함께, 약속은 할 사람·기한·완료 여부를 `as_of` 기준으로 답합니다.
 3. `fact_ids`·`passage_ids`는 답의 근거입니다. 화면에서 "근거 보기"로 정보의 `source_utterance_ids`(원문)나 청크로 이동할 수 있습니다.
 4. `answerable`이 `false`면 기록에 답이 없다는 뜻입니다(근거를 하나도 가리키지 못한 답도 `false`). 화면에서 "기록 없음"으로 구분해 보여 주세요.
