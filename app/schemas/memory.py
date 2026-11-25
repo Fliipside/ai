@@ -22,13 +22,14 @@ def not_reserved(value: str) -> str:
     return value
 
 
-def korean_time_if_naive(value: datetime) -> datetime:
-    # Conversations are sorted by time; one without an offset cannot be compared with one that has
-    # it, so a missing offset is read as Korean time, where the recordings are made.
-    return value.replace(tzinfo=KST) if value.tzinfo is None else value
+def korean_time(value: datetime) -> datetime:
+    # Dates shown to the LLM and on screens ("내일까지" resolved from the conversation day) are
+    # Korean days, where the recordings are made. backend keeps times in UTC, so a meeting at
+    # 08:30 KST arrives as 23:30 the day before; a time without an offset is read as Korean time.
+    return value.replace(tzinfo=KST) if value.tzinfo is None else value.astimezone(KST)
 
 
-ConversationTime = Annotated[datetime, AfterValidator(korean_time_if_naive)]
+ConversationTime = Annotated[datetime, AfterValidator(korean_time)]
 
 
 class StoredUtterance(Utterance):
@@ -44,11 +45,11 @@ class MemoryChunk(BaseModel):
 
 
 class InteractionContext(BaseModel):
-    # Becomes the "회사 | 날짜 미팅/통화 | 제목" header embedded with every chunk.
-    # occurred_at keeps the offset it was sent with; the header uses that local date.
+    # Becomes the "회사 | 날짜 미팅/통화 | 제목" header embedded with every chunk; the date is the
+    # Korean day, whatever offset occurred_at was sent with.
     company: str = Field(min_length=1)
     kind: InteractionKind
-    occurred_at: datetime
+    occurred_at: ConversationTime
     title: str
 
 

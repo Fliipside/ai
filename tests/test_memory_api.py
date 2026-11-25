@@ -76,6 +76,16 @@ def test_chunks_embed_text_with_context_header(client, embedder) -> None:
     assert embedder.documents == [chunk["embed_text"]]
 
 
+def test_chunk_header_uses_the_korean_day(client) -> None:
+    # backend keeps times in UTC: 08:30 in Korea on 9/8 arrives as 23:30 on 9/7.
+    body = {"utterances": [utterance(0, "안녕하세요", "me")],
+            "context": CONTEXT | {"occurred_at": "2026-09-07T23:30:00Z"}}
+
+    [chunk] = client.post("/api/v1/memory/chunks", json=body).json()["data"]["chunks"]
+
+    assert chunk["embed_text"].startswith("누리정밀 | 2026-09-08 미팅 | 가격 협의\n")
+
+
 def test_chunks_split_long_conversation_with_overlap(client) -> None:
     body = {"utterances": [utterance(i, "가" * 200) for i in range(5)]}
 
