@@ -25,35 +25,6 @@ env:
   RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
 jobs:
-  # TEMPORARY: diagnoses "Host key verification failed" in deploy. Remove once fixed.
-  # Runs only on PRs from this repository (forks get no secrets). Prints nothing secret:
-  # host key fingerprints are public, and GitHub masks any exact secret value as ***.
-  ssh-diagnose:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check SSH_KNOWN_HOSTS against SSH_HOST
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          echo "== SSH_HOST"
-          echo "length: ${#SSH_HOST}"
-          [[ "$SSH_HOST" =~ [[:space:]] ]] && echo "SSH_HOST contains whitespace!" || echo "no whitespace"
-          echo "== known_hosts as received"
-          echo "non-empty lines: $(grep -c . ~/.ssh/known_hosts)"
-          echo "lines with CR: $(grep -c $'\r' ~/.ssh/known_hosts || true)"
-          # A host field shown as *** is exactly equal to SSH_HOST.
-          awk 'NF {print "host field: [" $1 "]  key type: " $2}' ~/.ssh/known_hosts
-          echo "fingerprints in secret:"
-          ssh-keygen -lf ~/.ssh/known_hosts || echo "ssh-keygen could not parse the file"
-          echo "== lookup"
-          ssh-keygen -F "$SSH_HOST" -f ~/.ssh/known_hosts >/dev/null && echo "host match: yes" || echo "host match: no"
-          echo "== what the server actually presents (port 22)"
-          ssh-keyscan -T 10 -t ed25519 "$SSH_HOST" 2>/dev/null | ssh-keygen -lf - || echo "keyscan failed"
-
   test:
     runs-on: ubuntu-24.04
 
