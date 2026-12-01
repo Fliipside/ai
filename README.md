@@ -269,7 +269,7 @@ ai는 backend compose(`~/flipside`)와 따로, 전용 compose 파일 [deploy/doc
 배포 작업(`deploy` job)이 하는 일:
 
 1. 서버에 `~/flipside-ai`를 만들고 `deploy/docker-compose.yml`과 `ai.env`(시크릿 `ENV_FILE` 뒤에 `LLM_API_KEY` 한 줄, 권한 600)를 복사합니다.
-2. [deploy/deploy.sh](deploy/deploy.sh)를 서버에서 실행합니다. `flipside-backend` 컨테이너가 붙어 있는 Docker 네트워크를 찾아 `~/flipside-ai/.env`의 `BACKEND_NETWORK`에, 이번 실행이 올린 이미지를 digest(`yjs0120/spring-boot-app@sha256:...`)로 `AI_IMAGE`에 적고(다른 줄은 그대로 둡니다), `docker compose pull`과 `up -d`를 합니다. 태그는 다른 실행이 덮어쓸 수 있어 digest로 받습니다.
+2. [deploy/deploy.sh](deploy/deploy.sh)를 서버에서 실행합니다. `flipside-backend` 컨테이너가 붙어 있는 Docker 네트워크를 찾아 `~/flipside-ai/.env`의 `BACKEND_NETWORK`에 적고(다른 줄은 그대로 둡니다), 이번 실행이 올린 이미지를 digest(`yjs0120/spring-boot-app@sha256:...`)로 `docker pull`한 뒤 서버 안에서 `yjs0120/spring-boot-app:flipside-ai` 태그를 붙여 `docker compose up -d`를 합니다. Docker Hub의 태그는 다른 실행이 덮어쓸 수 있어 digest로 받고, 로컬 태그를 붙여 `docker ps`에 이미지 ID 대신 이름이 보이게 합니다.
 3. 컨테이너가 healthy가 될 때까지 최대 5분 기다립니다. healthy가 안 되거나 로그에 `Failed to preload voice models`가 있으면 로그 50줄을 출력하고 배포를 실패로 끝냅니다.
 
 `main`에 더 새로운 커밋이 이미 있으면 그 실행은 게시와 배포를 건너뜁니다(테스트가 늦게 끝난 이전 커밋이 새 버전을 덮어쓰지 않게 함). 사람이 다시 실행한 경우(Re-run)는 건너뛰지 않습니다.
