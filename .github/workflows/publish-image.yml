@@ -25,35 +25,6 @@ env:
   RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
 jobs:
-  # TEMPORARY: diagnoses "Host key verification failed" in deploy. Remove once fixed.
-  # Runs only on PRs from this repository (forks get no secrets). Prints nothing secret:
-  # host key fingerprints are public, and GitHub masks any exact secret value as ***.
-  ssh-diagnose:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check SSH_KNOWN_HOSTS against SSH_HOST
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          echo "== SSH_HOST"
-          echo "length: ${#SSH_HOST}"
-          [[ "$SSH_HOST" =~ [[:space:]] ]] && echo "SSH_HOST contains whitespace!" || echo "no whitespace"
-          echo "== known_hosts as received"
-          echo "non-empty lines: $(grep -c . ~/.ssh/known_hosts)"
-          echo "lines with CR: $(grep -c $'\r' ~/.ssh/known_hosts || true)"
-          # A host field shown as *** is exactly equal to SSH_HOST.
-          awk 'NF {print "host field: [" $1 "]  key type: " $2}' ~/.ssh/known_hosts
-          echo "fingerprints in secret:"
-          ssh-keygen -lf ~/.ssh/known_hosts || echo "ssh-keygen could not parse the file"
-          echo "== lookup"
-          ssh-keygen -F "$SSH_HOST" -f ~/.ssh/known_hosts >/dev/null && echo "host match: yes" || echo "host match: no"
-          echo "== what the server actually presents (port 22)"
-          ssh-keyscan -T 10 -t ed25519 "$SSH_HOST" 2>/dev/null | ssh-keygen -lf - || echo "keyscan failed"
-
   test:
     runs-on: ubuntu-24.04
 
@@ -79,9 +50,12 @@ jobs:
   build:
     needs: test
     runs-on: ubuntu-24.04-arm
-    # A newer commit on the same branch replaces an unfinished build.
+    # A newer commit on the same branch replaces an unfinished build, except on main: there an
+    # older commit's build that started late would cancel the newer one's, then skip publishing
+    # as stale, so neither deployed. On main each commit has its own group, and an older build
+    # skips publishing itself (the newest-commit check below).
     concurrency:
-      group: build-ai-image-${{ github.ref }}
+      group: build-ai-image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: true
     outputs:
       # The exact image this run published; the deploy pulls it by digest, not by tag.
@@ -185,6 +159,8 @@ jobs:
           # ssh-keyscan at deploy time would trust whichever machine answers, and
           # ai.env (API keys) is sent over this connection.
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          # Same host the backend deploy uses (appleboy/ssh-action, default port 22).
+          SSH_HOST: ${{ secrets.SSH_HOST }}
         run: |
           if [ -z "$SSH_KNOWN_HOSTS" ]; then
             echo "::error::Secret SSH_KNOWN_HOSTS is empty. Add the server's host key (see README)."
@@ -193,8 +169,40 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Only the key type and key of each line are kept; the host name is set to
+          # SSH_HOST. ssh looks keys up by the exact host it connects to, so a line
+          # saved under another name (domain vs IP, hashed |1|..., a .pub file with no
+          # host) is never found and fails with "No ... host key is known".
+          # The key itself is still pinned, so this trusts nothing extra.
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' | awk -v host="$SSH_HOST" '
+            /^[[:space:]]*(#|$)/ { next }
+            {
+              for (i = 1; i < NF; i++)
+                if ($i ~ /^(ssh-|ecdsa-|sk-)/) { print host, $i, $(i + 1); next }
+            }' > ~/.ssh/known_hosts
+          if [ ! -s ~/.ssh/known_hosts ]; then
+            echo "::error::Secret SSH_KNOWN_HOSTS has no host key line (expected e.g. 'host ssh-ed25519 AAAA...')."
+            exit 1
+          fi
+          echo "Pinned host key(s):"
+          ssh-keygen -lf ~/.ssh/known_hosts
           printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+
+          # Diagnostic only, never trusted: if the server answers with keys and none of
+          # them is the pinned one, stop here with both fingerprints so the secret can
+          # be checked (e.g. the server was rebuilt and got a new host key).
+          scanned=$(ssh-keyscan -T 10 "$SSH_HOST" 2>/dev/null || true)
+          if [ -n "$scanned" ]; then
+            pinned=$(awk '{ print $3 }' ~/.ssh/known_hosts)
+            if ! printf '%s\n' "$scanned" | awk '{ print $3 }' | grep -qxF -f <(printf '%s\n' "$pinned"); then
+              echo "Server host key(s):"
+              printf '%s\n' "$scanned" | ssh-keygen -lf -
+              echo "::error::None of the server's host keys matches SSH_KNOWN_HOSTS. Verify the fingerprint on the server (see README) and update the secret."
+              exit 1
+            fi
+          else
+            echo "::warning::ssh-keyscan got no answer from SSH_HOST; skipping the mismatch check."
+          fi
 
       - name: Copy compose file and secrets to the server
         if: steps.fresh.outputs.stale != 'true'
