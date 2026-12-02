@@ -60,6 +60,9 @@ class FakeAnnotation:
     def __init__(self, tracks):
         self.tracks = tracks
 
+    def labels(self):
+        return sorted({label for _, _, label in self.tracks})
+
     def itertracks(self, yield_label=False):
         for start, end, label in self.tracks:
             yield SimpleNamespace(start=start, end=end), None, label
@@ -69,8 +72,10 @@ def test_diarize_uses_exclusive_turns(tmp_path, monkeypatch) -> None:
     pytest.importorskip("torch")
     wav = write_tone(tmp_path / "a.wav", 1.0, rate=SAMPLE_RATE, channels=1)
     output = SimpleNamespace(
-        speaker_diarization=FakeAnnotation([(0.0, 1.0, "A"), (0.5, 1.0, "B")]),
+        speaker_diarization=FakeAnnotation([(0.0, 1.0, "A"), (0.5, 1.0, "B"), (0.9, 1.0, "C")]),
         exclusive_speaker_diarization=FakeAnnotation([(0.0, 0.5, "A"), (0.5, 1.0, "B")]),
+        # C has no centroid, so pyannote padded it with zeros.
+        speaker_embeddings=[[0.5, -0.5], [1.0, 0.0], [0.0, 0.0]],
     )
     calls = []
 
@@ -80,9 +85,11 @@ def test_diarize_uses_exclusive_turns(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(diarization, "load_pipeline", lambda model, token, step: pipeline)
 
-    turns = diarization.PyannoteDiarizer(hf_token="").diarize(wav, num_speakers=2)
+    result = diarization.PyannoteDiarizer(hf_token="").diarize(wav, num_speakers=2)
 
-    assert [(t.start, t.end, t.speaker) for t in turns] == [(0.0, 0.5, "A"), (0.5, 1.0, "B")]
+    assert [(t.start, t.end, t.speaker) for t in result.turns] == [(0.0, 0.5, "A"), (0.5, 1.0, "B")]
+    assert result.embeddings == {"A": [0.5, -0.5], "B": [1.0, 0.0]}
+    assert result.embedding_engine == embedding.PyannoteEmbedder(hf_token="").name
     file, num_speakers = calls[0]
     assert file["sample_rate"] == SAMPLE_RATE
     assert tuple(file["waveform"].shape) == (1, SAMPLE_RATE)

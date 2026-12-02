@@ -20,9 +20,9 @@ from app.providers.speaker_embedding.base import SpeakerEmbedder
 from app.providers.stt.base import SpeechToText
 from app.providers.stt.groq import GroqSpeechToText
 from app.schemas.voice import (
+    Diarization,
     Speaker,
     SpeakerRole,
-    SpeakerTurn,
     TranscriptSegment,
     Utterance,
     VoiceAnalysis,
@@ -94,8 +94,11 @@ class VoicePipeline:
                 chunks = await asyncio.to_thread(split_wav, wav, Path(tmp))
                 # STT first: it is quick, and a rate limit then fails before minutes of diarization.
                 transcript = await self._transcribe(chunks)
-                turns = await asyncio.to_thread(self.diarizer.diarize, wav)
-                roles = await self._identify_roles(wav, turns, voiceprint)
+                diarization = await asyncio.to_thread(self.diarizer.diarize, wav)
+                voices = await self._speaker_voices(wav, diarization)
+
+        turns = diarization.turns
+        roles = self._identify_roles(voices, voiceprint)
 
         merged = assign_speakers(transcript, turns)
         # Number speakers in the order they first speak in the transcript; speakers
@@ -114,6 +117,7 @@ class VoicePipeline:
                     speaker=label,
                     role=roles.get(speaker, "unknown"),
                     speech_seconds=round(speech[speaker], 1),
+                    voiceprint=voices.get(speaker),
                 )
                 for speaker, label in labels.items()
             ],
@@ -160,36 +164,48 @@ class VoicePipeline:
                 )
         return transcript
 
-    async def _identify_roles(
+    async def _speaker_voices(self, wav: Path, diarization: Diarization) -> dict[str, Voiceprint]:
+        """Each speaker's voice as a vector comparable with an enrolled voiceprint.
+
+        Reuses the embeddings the diarizer made to tell speakers apart when they come from
+        the same model as the embedder; only the speakers without one are embedded again.
+        """
+        reusable = (
+            diarization.embeddings
+            if diarization.embedding_engine == self.embedder.name
+            else {}
+        )
+        spans: dict[str, list[tuple[float, float]]] = {}
+        for turn in diarization.turns:
+            spans.setdefault(turn.speaker, []).append((turn.start, turn.end))
+
+        voices: dict[str, Voiceprint] = {}
+        for speaker, speaker_spans in spans.items():
+            vector = reusable.get(speaker)
+            if vector is None:
+                try:
+                    vector = await asyncio.to_thread(
+                        self.embedder.embed,
+                        wav,
+                        longest_spans(speaker_spans, SPEAKER_EMBED_SECONDS),
+                    )
+                except InvalidAudioError:
+                    continue
+            voices[speaker] = Voiceprint(engine=self.embedder.name, vector=vector)
+        return voices
+
+    def _identify_roles(
         self,
-        wav: Path,
-        turns: list[SpeakerTurn],
+        voices: dict[str, Voiceprint],
         voiceprint: Voiceprint | None,
     ) -> dict[str, SpeakerRole]:
         if voiceprint is None:
             return {}
-
-        spans: dict[str, list[tuple[float, float]]] = {}
-        for turn in turns:
-            spans.setdefault(turn.speaker, []).append((turn.start, turn.end))
-        
-        embeddings: dict[str, list[float]] = {}
-
-        for speaker, speaker_spans in spans.items():
-            try:
-                embeddings[speaker] = await asyncio.to_thread(
-                    self.embedder.embed,
-                    wav,
-                    longest_spans(speaker_spans, SPEAKER_EMBED_SECONDS),
-                )
-            except InvalidAudioError:
-                continue
-        
-        if any(len(vector) != len(voiceprint.vector) for vector in embeddings.values()):
+        if any(len(voice.vector) != len(voiceprint.vector) for voice in voices.values()):
             # Same engine name but another embedding size: it was made by a different model.
             raise VoiceprintMismatchError()
         return identify_roles(
-            embeddings,
+            {speaker: voice.vector for speaker, voice in voices.items()},
             voiceprint,
             engine=self.embedder.name,
             threshold=self.match_threshold,

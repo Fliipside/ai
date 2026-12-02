@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.core.errors import AppError
-from app.schemas.voice import SpeakerTurn
+from app.schemas.voice import Diarization, SpeakerTurn
 from app.utils.audio import SAMPLE_RATE, read_wav_samples
 
 # Models run on CPU and are shared across requests; run one inference at a time.
@@ -26,7 +26,7 @@ class SherpaOnnxDiarizer:
         self.cluster_threshold = cluster_threshold
         self.num_threads = num_threads
 
-    def diarize(self, audio: Path, num_speakers: int | None = None) -> list[SpeakerTurn]:
+    def diarize(self, audio: Path, num_speakers: int | None = None) -> Diarization:
         diarizer = load_diarizer(
             self.segmentation_model,
             self.embedding_model,
@@ -37,10 +37,13 @@ class SherpaOnnxDiarizer:
         samples = read_wav_samples(audio)
         with inference_lock:
             result = diarizer.process(samples).sort_by_start_time()
-        return [
-            SpeakerTurn(start=r.start, end=r.end, speaker=f"SPEAKER_{r.speaker:02d}")
-            for r in result
-        ]
+        # sherpa-onnx does not return its speaker embeddings; the pipeline embeds each speaker.
+        return Diarization(
+            turns=[
+                SpeakerTurn(start=r.start, end=r.end, speaker=f"SPEAKER_{r.speaker:02d}")
+                for r in result
+            ]
+        )
 
 
 @lru_cache
