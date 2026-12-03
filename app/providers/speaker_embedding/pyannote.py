@@ -5,6 +5,7 @@ from pathlib import Path
 from app.core.errors import InvalidAudioError
 from app.providers.diarization.pyannote import (
     COMMUNITY_1,
+    embedder_name,
     import_pyannote,
     model_load_error,
 )
@@ -21,9 +22,7 @@ class PyannoteEmbedder:
     def __init__(self, hf_token: str, model: str = COMMUNITY_1) -> None:
         self.hf_token = hf_token
         self.model = model
-        # Voiceprints are only comparable within one model. The default model keeps the
-        # plain name, so voiceprints enrolled before this check still match.
-        self.name = "pyannote" if model == COMMUNITY_1 else f"pyannote:{model}"
+        self.name = embedder_name(model)
 
     def embed(
         self,

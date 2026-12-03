@@ -57,7 +57,7 @@ def test_diarize_labels_speakers(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(diarization, "load_diarizer", load)
     diarizer = diarization.SherpaOnnxDiarizer("seg.onnx", "emb.onnx")
 
-    turns = diarizer.diarize(wav)
+    turns = diarizer.diarize(wav).turns
     diarizer.diarize(wav, num_speakers=2)
 
     assert [(t.start, t.end, t.speaker) for t in turns] == [(0.0, 0.5, "SPEAKER_00"), (0.5, 1.0, "SPEAKER_01")]

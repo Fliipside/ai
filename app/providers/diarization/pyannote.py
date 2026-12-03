@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.core.errors import AppError
-from app.schemas.voice import SpeakerTurn
+from app.schemas.voice import Diarization, SpeakerTurn
 from app.utils.audio import SAMPLE_RATE, read_wav_samples
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ class PyannoteDiarizer:
         self.model = model
         self.segmentation_step = segmentation_step
 
-    def diarize(self, audio: Path, num_speakers: int | None = None) -> list[SpeakerTurn]:
+    def diarize(self, audio: Path, num_speakers: int | None = None) -> Diarization:
         pipeline = load_pipeline(self.model, self.hf_token, self.segmentation_step)
         waveform = load_waveform(audio)
         with inference_lock:
@@ -39,12 +39,40 @@ class PyannoteDiarizer:
             )
 
         # Exclusive diarization has one speaker at a time, which suits matching STT segments.
-        return [
+        turns = [
             SpeakerTurn(start=segment.start, end=segment.end, speaker=label)
             for segment, _, label in output.exclusive_speaker_diarization.itertracks(
                 yield_label=True
             )
         ]
+        return Diarization(
+            turns=turns,
+            embeddings=speaker_embeddings(output),
+            embedding_engine=embedder_name(self.model),
+        )
+
+
+def speaker_embeddings(output) -> dict[str, list[float]]:
+    """The centroid of each speaker's window embeddings, which clustering already computed.
+
+    Same embedding model as PyannoteEmbedder, so these compare directly with a voiceprint.
+    """
+    centroids = getattr(output, "speaker_embeddings", None)
+    if centroids is None:
+        return {}
+    vectors = {}
+    for label, centroid in zip(output.speaker_diarization.labels(), centroids):
+        vector = [float(x) for x in centroid]
+        # pyannote pads with zeros a speaker that has no centroid; leave it to be embedded.
+        if any(vector):
+            vectors[label] = vector
+    return vectors
+
+
+def embedder_name(model: str) -> str:
+    # Voiceprints are only comparable within one model. The default model keeps the
+    # plain name, so voiceprints enrolled before this check still match.
+    return "pyannote" if model == COMMUNITY_1 else f"pyannote:{model}"
 
 
 @lru_cache

@@ -158,18 +158,28 @@ def run(args: argparse.Namespace) -> dict:
                 for mode in modes:
                     key = f"{name} n={mode or 'auto'}"
                     started = time.time()
-                    turns = diarizer.diarize(wav, num_speakers=mode)
+                    diarization = diarizer.diarize(wav, num_speakers=mode)
+                    turns = diarization.turns
                     elapsed = time.time() - started
 
                     speakers = {}
+                    reembed_seconds = 0.0
                     for speaker, spans in speaker_spans(turns).items():
                         info = {"speech": round(sum(e - s for s, e in spans), 1), "turns": len(spans)}
                         if me is not None:
+                            # The speaker embedded again from its longest turns (the old way)...
+                            embed_started = time.time()
                             vector = embedder.embed(wav, longest_spans(spans, SPEAKER_EMBED_SECONDS))
+                            reembed_seconds += time.time() - embed_started
                             info["similarity_to_enroll"] = round(cosine_similarity(vector, me), 3)
+                            # ...and the diarizer's own embedding the pipeline now reuses.
+                            reused = diarization.embeddings.get(speaker)
+                            if reused is not None and diarization.embedding_engine == embedder.name:
+                                info["reused_similarity_to_enroll"] = round(cosine_similarity(reused, me), 3)
                         speakers[speaker] = info
                     runs[key] = {
                         "seconds": round(elapsed, 1),
+                        "reembed_seconds": round(reembed_seconds, 1),
                         "realtime_factor": round(elapsed / duration, 3),
                         "speakers": speakers,
                         "turns": [t.model_dump() for t in turns],
@@ -201,9 +211,11 @@ def print_summary(report: dict) -> None:
             speakers = ", ".join(
                 f"{s} {i['speech']}s"
                 + (f" sim={i['similarity_to_enroll']}" if "similarity_to_enroll" in i else "")
+                + (f" reused={i['reused_similarity_to_enroll']}" if "reused_similarity_to_enroll" in i else "")
                 for s, i in sorted(run_["speakers"].items(), key=lambda x: -x[1]["speech"])
             )
-            print(f"  {key:60s} {run_['seconds']:7.1f}s (x{run_['realtime_factor']})  {speakers}")
+            print(f"  {key:60s} {run_['seconds']:7.1f}s (x{run_['realtime_factor']}) "
+                  f"+ re-embed {run_.get('reembed_seconds', 0)}s  {speakers}")
         for pair, value in result["agreement"].items():
             print(f"  agreement {pair}: {value}")
 

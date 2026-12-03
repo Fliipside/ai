@@ -17,7 +17,14 @@ class FakePipeline:
         if self.error:
             raise self.error
         return VoiceAnalysis(
-            speakers=[Speaker(speaker="me", role="me", speech_seconds=1.0)],
+            speakers=[
+                Speaker(
+                    speaker="me",
+                    role="me",
+                    speech_seconds=1.0,
+                    voiceprint=Voiceprint(engine="pyannote", vector=[0.1, 0.2]),
+                )
+            ],
             utterances=[Utterance(start=0.0, end=1.0, speaker="me", role="me", text="안녕")],
         )
 
@@ -51,7 +58,12 @@ def test_analyze_with_voiceprint() -> None:
 
     assert response.status_code == 200
     assert response.json()["data"]["speakers"] == [
-        {"speaker": "me", "role": "me", "speech_seconds": 1.0}
+        {
+            "speaker": "me",
+            "role": "me",
+            "speech_seconds": 1.0,
+            "voiceprint": {"engine": "pyannote", "vector": [0.1, 0.2]},
+        }
     ]
     assert pipeline.calls == [(b"audio-bytes", ".m4a", Voiceprint(**voiceprint))]
 

@@ -6,7 +6,7 @@ import pytest
 from app.core.errors import AppError
 from app.features.voice import pipeline as pipeline_module
 from app.features.voice.pipeline import VoicePipeline
-from app.schemas.voice import SpeakerTurn, TranscriptSegment, Voiceprint
+from app.schemas.voice import Diarization, SpeakerTurn, TranscriptSegment, Voiceprint
 from app.utils.audio import split_wav
 from tests.helpers import requires_ffmpeg, write_tone
 
@@ -21,15 +21,21 @@ class FakeStt:
 
 
 class FakeDiarizer:
-    def __init__(self, calls=None) -> None:
+    def __init__(self, calls=None, embeddings=None, embedding_engine=None) -> None:
         self.calls = calls if calls is not None else []
+        self.embeddings = embeddings or {}
+        self.embedding_engine = embedding_engine
 
     def diarize(self, audio, num_speakers=None):
         self.calls.append("diarize")
-        return [
-            SpeakerTurn(start=0.0, end=2.0, speaker="S0"),
-            SpeakerTurn(start=2.0, end=4.0, speaker="S1"),
-        ]
+        return Diarization(
+            turns=[
+                SpeakerTurn(start=0.0, end=2.0, speaker="S0"),
+                SpeakerTurn(start=2.0, end=4.0, speaker="S1"),
+            ],
+            embeddings=self.embeddings,
+            embedding_engine=self.embedding_engine,
+        )
 
 
 class FakeEmbedder:
@@ -69,6 +75,39 @@ def test_analyze_shifts_chunks_and_labels_roles(tmp_path: Path, monkeypatch) -> 
         ("me", "me", 2.0),
         ("A", "customer", 2.0),
     ]
+    assert [s.voiceprint for s in result.speakers] == [
+        Voiceprint(engine="fake", vector=[1.0, 0.0]),
+        Voiceprint(engine="fake", vector=[0.0, 1.0]),
+    ]
+
+
+@requires_ffmpeg
+def test_analyze_reuses_diarizer_embeddings(tmp_path: Path) -> None:
+    # S1's vector comes from the diarizer; only S0, which has none, is embedded again.
+    embedder = FakeEmbedder()
+    diarizer = FakeDiarizer(embeddings={"S1": [0.0, 1.0]}, embedding_engine="fake")
+    pipeline = VoicePipeline(FakeStt(), diarizer, embedder, match_threshold=0.5)
+    voiceprint = Voiceprint(engine="fake", vector=[0.0, 1.0])
+
+    result = asyncio.run(pipeline.analyze(write_tone(tmp_path / "call.wav", seconds=4), voiceprint))
+
+    assert embedder.calls == [[(0.0, 2.0)]]
+    assert {s.speaker: (s.role, s.voiceprint.vector) for s in result.speakers} == {
+        "A": ("customer", [1.0, 0.0]),
+        "me": ("me", [0.0, 1.0]),
+    }
+
+
+@requires_ffmpeg
+def test_analyze_ignores_embeddings_of_another_model(tmp_path: Path) -> None:
+    embedder = FakeEmbedder()
+    diarizer = FakeDiarizer(embeddings={"S0": [9.0, 9.0], "S1": [9.0, 9.0]}, embedding_engine="other")
+    pipeline = VoicePipeline(FakeStt(), diarizer, embedder)
+
+    result = asyncio.run(pipeline.analyze(write_tone(tmp_path / "call.wav", seconds=4)))
+
+    assert embedder.calls == [[(0.0, 2.0)], [(2.0, 4.0)]]
+    assert [s.voiceprint.vector for s in result.speakers] == [[1.0, 0.0], [0.0, 1.0]]
 
 
 @requires_ffmpeg
