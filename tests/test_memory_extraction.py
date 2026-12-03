@@ -76,6 +76,16 @@ def build() -> tuple[CompanyMemory, FakeLLM]:
     return MemoryBuilder(llm).build("누리정밀", [SECOND, FIRST]), llm
 
 
+def test_prompt_dates_are_korean_days() -> None:
+    # "내일까지" is resolved from the conversation day, so a UTC time must not move it a day back.
+    from app.features.memory.extraction import PromptIds, render_prompt
+
+    early = Conversation.model_validate(FIRST.model_dump() | {"occurred_at": "2026-09-06T23:30:00Z"})
+    memory = CompanyMemory(company="누리정밀", conversations=[], people=[], facts=[])
+
+    assert "대화: 2026-09-07 (Mon) 미팅" in render_prompt("누리정밀", early, memory, PromptIds(memory, early))
+
+
 def test_conversations_are_extracted_in_date_order_with_earlier_memory() -> None:
     _, llm = build()
 

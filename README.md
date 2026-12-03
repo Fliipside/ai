@@ -95,12 +95,12 @@ python scripts/voice_benchmark.py data/voice/*.m4a \
 
 backend 흐름:
 
-1. 대화가 저장되면 `/chunks`를 호출해 받은 청크의 `utterance_ids`, 시간, `vector`, `model`만 pgvector에 저장합니다. 글(`text`, `embed_text`)은 저장하지 않습니다. 대화 원문은 음성 분석 결과에 이미 있으므로 두 번 저장하지 않고, 필요할 때 `utterance_ids`로 꺼냅니다. `context`를 보내면 청크마다 `회사 | 날짜 미팅/통화 | 제목` 머리말을 붙여 임베딩하며, 검색 정확도가 올라가므로 보내는 것을 권장합니다. 날짜는 `occurred_at`에 적힌 시간대 기준입니다(한국 시간은 `+09:00`).
+1. 대화가 저장되면 `/chunks`를 호출해 받은 청크의 `utterance_ids`, 시간, `vector`, `model`만 pgvector에 저장합니다. 글(`text`, `embed_text`)은 저장하지 않습니다. 대화 원문은 음성 분석 결과에 이미 있으므로 두 번 저장하지 않고, 필요할 때 `utterance_ids`로 꺼냅니다. `context`를 보내면 청크마다 `회사 | 날짜 미팅/통화 | 제목` 머리말을 붙여 임베딩하며, 검색 정확도가 올라가므로 보내는 것을 권장합니다. 날짜는 한국 날짜입니다. `occurred_at`을 UTC 등 어떤 시간대로 보내도 한국 시간으로 바꿔 날짜를 정하고, 시간대가 없으면 한국 시간으로 봅니다(예: `2026-11-19T23:30:00Z`는 2026-11-20).
 2. 질문이 오면 `/embed-query`로 벡터를 받아, 고객사·권한으로 거른 뒤 같은 `model`의 청크 중 코사인 거리(`<=>`) 상위 10개를 고릅니다.
 3. 그 10개의 글을 원문에서 다시 만들어 `/rerank`에 보내 다시 정렬하고 상위 결과를 사용합니다. 임베딩할 때와 같은 모양이어야 하며, `/chunks` 응답의 `embed_text`와 같습니다.
 
 ```text
-{company} | {occurred_at 앞 10자리(YYYY-MM-DD)} {미팅|통화} | {title}
+{company} | {occurred_at의 한국 날짜(YYYY-MM-DD)} {미팅|통화} | {title}
 [고객] 첫 발화 text
 [나] 다음 발화 text
 ```
@@ -163,7 +163,9 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
 | `app/providers/llm/gateway.py` | 대회 LLM 게이트웨이(OpenAI 호환) 호출, 결과 형식 검사, 빈 응답·형식 오류·일시 오류 1회 재요청(전체 240초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |
+| `app/features/memory/answering.py`, `prompts/ask_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거 |
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
+| `scripts/ask_eval.py` | 위 기억으로 정답 질문에 답하고 LLM이 채점 (질문 답변 품질 평가) |
 
 기본 모델은 `claude-sonnet-5-5`에 사고량 `low`입니다(`LLM_MODEL`, `LLM_REASONING_EFFORT`). Opus는 답보다 숨은 사고 토큰이 10배 넘게 나와 비용의 약 90%를 차지했고, Sonnet low는 비용이 약 15분의 1이면서 정보 찾기 점수는 비슷하거나 높았습니다. `LLM_API_KEY`는 팀 공유 키라 `.env`에만 넣고 커밋하지 않습니다.
 
@@ -196,6 +198,7 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 3. 대화 자체(`id`, `kind`, `occurred_at`, `title`)도 저장해 다음 호출의 `memory.conversations`에 넣습니다.
 
 - id는 대화 id로 시작합니다. 새 사람은 `대화id-P1`, 정보는 `대화id-F01` 형식이고, 이미 저장된 id와 같으면 다음 번호(`대화id-P2`, `대화id-F02`…)를 씁니다.
+- `occurred_at`은 UTC로 보내도 됩니다. 프롬프트의 대화 날짜("내일까지" 같은 기한 계산의 기준), 관계도·타임라인의 날짜는 모두 한국 날짜이고, 타임라인 응답의 `occurred_at`은 `+09:00`으로 돌려줍니다.
 - 대화·사람·정보 id는 종류가 달라도 서로 겹치면 안 되고, `company`, `me`는 쓸 수 없습니다(관계도의 고정 점 이름). 어기면 `422 INVALID_REQUEST`입니다. 대화 id로 UUID를 쓰면 걱정할 필요가 없습니다.
 - 이미 `memory.conversations`에 있는 대화를 다시 보내면 `409 CONVERSATION_ALREADY_EXTRACTED`입니다. 같은 정보가 두 번 쌓이는 것을 막습니다.
 - 이전 기억에 사람이 있으면 LLM을 2번 부릅니다. 1번째는 정보·사람 추출, 2번째는 이번 대화의 고객 화자가 이전에 만난 누구인지만 따로 확인합니다(근거 발화가 있을 때만 바꾸고, 모르겠으면 1번째 결과를 그대로 둡니다. 2번째가 실패해도 1번째 결과로 응답합니다). 보통 20~60초 걸립니다. ai는 호출 1번을 최대 120초, 다시 시도까지 합쳐 최대 240초로 제한하므로(시간이 다 되면 진행 중인 호출도 끊습니다) 최악은 약 480초이고, backend 요청 타임아웃은 540초로 잡습니다. backend가 먼저 포기하면 ai는 끝까지 실행해 비용만 쓰고, 다시 보내면 비용이 두 번 듭니다. 녹음 분석처럼 작업 큐에서 처리하는 것을 권장합니다.
@@ -217,6 +220,24 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 - 추정 연결: 이름이 그 대화에 나오지 않았는데 이전 사람과 이은 경우입니다(사람 노드 `inferred_in`, 타임라인 `inferred`). 평가에서 잘못 합친 사람은 모두 이쪽이었으니, 화면에서 "같은 사람이 맞나요?"처럼 확인을 받으면 좋습니다.
 - `as_of`보다 기한이 이른 남은 약속을 기한 지남으로 표시합니다. 비우면 오늘(한국 날짜)입니다.
 - 권한: backend는 사용자가 볼 수 있는 대화만 `memory.conversations`에 넣습니다. 사람·정보는 그대로 보내도 되고, 빠진 대화의 정보·참석 기록과 그 대화로 이어지는 완료·변경 연결은 ai가 지웁니다.
+
+### 질문 답변 API
+
+고객 상세 화면의 질문창("예산이 바뀌었나요?", "누가 결정하나요?")에 답합니다. 저장된 기억에 있는 사실만으로 답하고, 추천·조언(다음 행동 추천)은 하지 않습니다.
+
+| 경로 | 요청 | 응답 `data` |
+| ---- | ---- | ---- |
+| `POST /api/v1/memory/ask` | `company`, `question`(1~1000자), `memory`(`/graph`와 같음), `passages[]`(선택, 최대 10개: `id`, `text`), `as_of`(선택) | `model`, `answer`, `answerable`, `fact_ids[]`, `passage_ids[]` |
+
+1. 질문이 오면 지금처럼 `/embed-query` → pgvector 상위 10개 → `/rerank`로 원문 청크를 고르고, 위 몇 개의 글을 `passages`로 보냅니다. 글은 `/rerank`에 보낸 것과 같이 원문에서 다시 만든 것입니다(정리된 정보에 빠진 말투·조건을 보충). 보내지 않아도 저장된 정보만으로 답합니다.
+2. `memory`에는 그 사용자가 볼 수 있는 대화와 그 고객사의 사람·정보 전부(바뀌기 전 정보 포함)를 넣습니다. 바뀐 정보는 지금 값과 이전 값을 함께, 약속은 할 사람·기한·완료 여부를 `as_of` 기준으로 답합니다.
+3. `fact_ids`·`passage_ids`는 답의 근거입니다. 화면에서 "근거 보기"로 정보의 `source_utterance_ids`(원문)나 청크로 이동할 수 있습니다.
+4. `answerable`이 `false`면 기록에 답이 없다는 뜻입니다(근거를 하나도 가리키지 못한 답도 `false`). 화면에서 "기록 없음"으로 구분해 보여 주세요.
+
+- LLM 1번 호출, 보통 5~20초, 질문 1개 약 30~50원(정가 기준).
+- 정보가 1000개를 넘으면 `413 MEMORY_TOO_LARGE`. 그 밖의 오류는 `/extract`와 같습니다(`502`, `503`, `422`).
+
+품질 평가: `python scripts/ask_eval.py`는 `memory_eval.py`가 만든 기억으로 시나리오의 정답 질문에 `/ask`와 같은 방식(볼 수 있는 대화만, 검색 상위 3개 발췌)으로 답한 뒤 LLM이 정답과 비교해 채점합니다. 시나리오 20개(5번째마다), 질문 131개에서 맞음 122개(93.1%), 일부 9개, 틀림 0개, 조언 섞임 0개였고, 근거에 정답 발화가 들어간 비율은 96/96, 볼 수 없는 대화를 묻는 질문 5개는 모두 "기록에서 찾을 수 없습니다"로 답했습니다. "일부"는 대부분 추출 단계에서 빠진 세부 정보 때문입니다.
 
 ## 로컬 실행
 
@@ -269,7 +290,7 @@ ai는 backend compose(`~/flipside`)와 따로, 전용 compose 파일 [deploy/doc
 배포 작업(`deploy` job)이 하는 일:
 
 1. 서버에 `~/flipside-ai`를 만들고 `deploy/docker-compose.yml`과 `ai.env`(시크릿 `ENV_FILE` 뒤에 `LLM_API_KEY` 한 줄, 권한 600)를 복사합니다.
-2. [deploy/deploy.sh](deploy/deploy.sh)를 서버에서 실행합니다. `flipside-backend` 컨테이너가 붙어 있는 Docker 네트워크를 찾아 `~/flipside-ai/.env`의 `BACKEND_NETWORK`에, 이번 실행이 올린 이미지를 digest(`yjs0120/spring-boot-app@sha256:...`)로 `AI_IMAGE`에 적고(다른 줄은 그대로 둡니다), `docker compose pull`과 `up -d`를 합니다. 태그는 다른 실행이 덮어쓸 수 있어 digest로 받습니다.
+2. [deploy/deploy.sh](deploy/deploy.sh)를 서버에서 실행합니다. `flipside-backend` 컨테이너가 붙어 있는 Docker 네트워크를 찾아 `~/flipside-ai/.env`의 `BACKEND_NETWORK`에 적고(다른 줄은 그대로 둡니다), 이번 실행이 올린 이미지를 digest(`yjs0120/spring-boot-app@sha256:...`)로 `docker pull`한 뒤 서버 안에서 `yjs0120/spring-boot-app:flipside-ai` 태그를 붙여 `docker compose up -d`를 합니다. Docker Hub의 태그는 다른 실행이 덮어쓸 수 있어 digest로 받고, 로컬 태그를 붙여 `docker ps`에 이미지 ID 대신 이름이 보이게 합니다.
 3. 컨테이너가 healthy가 될 때까지 최대 5분 기다립니다. healthy가 안 되거나 로그에 `Failed to preload voice models`가 있으면 로그 50줄을 출력하고 배포를 실패로 끝냅니다.
 
 `main`에 더 새로운 커밋이 이미 있으면 그 실행은 게시와 배포를 건너뜁니다(테스트가 늦게 끝난 이전 커밋이 새 버전을 덮어쓰지 않게 함). 사람이 다시 실행한 경우(Re-run)는 건너뛰지 않습니다.
@@ -338,6 +359,7 @@ docker run --rm -p 8000:8000 --env-file <GROQ_API_KEY, HF_TOKEN, LLM_API_KEY만 
 | `POST /api/v1/memory/extract` | 대화 1건과 저장된 기억 | 200 (20~60초, 최대 약 480초) |
 | `POST /api/v1/memory/graph` | 저장된 기억 | 200 |
 | `POST /api/v1/memory/timeline` | 저장된 기억 | 200 |
+| `POST /api/v1/memory/ask` | 질문과 저장된 기억 | 200 (5~20초) |
 
 구현 상태:
 
@@ -355,6 +377,7 @@ docker run --rm -p 8000:8000 --env-file <GROQ_API_KEY, HF_TOKEN, LLM_API_KEY만 
 | `api/v1/memory.py`, `features/memory/service.py`, `providers/rerank/` (대화 기억 API) | 구현 |
 | `features/memory/extraction.py`, `relations.py`, `providers/llm/`, `scripts/memory_eval.py` (핵심 정보 추출·관계 기억·관계도) | 구현 (로컬 더미 데이터) |
 | `api/v1/memory.py` `/extract` (정보 추출 API), `/graph`·`/timeline` (관계도·관계 타임라인 API) | 구현 |
+| `api/v1/memory.py` `/ask` (질문 답변 API) | 구현 |
 | pgvector 저장·검색 (backend) | 미구현 |
 
 "나" 판정 기준값 `VOICE_MATCH_THRESHOLD`(코사인 유사도)는 기본 0.5입니다. 실제 회의 녹음에서 사용자는 약 0.84, 다른 사람은 약 0.2였습니다(녹음 2개, 한 사람 기준).

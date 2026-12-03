@@ -76,6 +76,16 @@ def test_chunks_embed_text_with_context_header(client, embedder) -> None:
     assert embedder.documents == [chunk["embed_text"]]
 
 
+def test_chunk_header_uses_the_korean_day(client) -> None:
+    # backend keeps times in UTC: 08:30 in Korea on 9/8 arrives as 23:30 on 9/7.
+    body = {"utterances": [utterance(0, "안녕하세요", "me")],
+            "context": CONTEXT | {"occurred_at": "2026-09-07T23:30:00Z"}}
+
+    [chunk] = client.post("/api/v1/memory/chunks", json=body).json()["data"]["chunks"]
+
+    assert chunk["embed_text"].startswith("누리정밀 | 2026-09-08 미팅 | 가격 협의\n")
+
+
 def test_chunks_split_long_conversation_with_overlap(client) -> None:
     body = {"utterances": [utterance(i, "가" * 200) for i in range(5)]}
 
@@ -98,6 +108,8 @@ def test_chunks_empty_conversation(client, embedder) -> None:
     {"utterances": [utterance(0, "네") | {"role": "boss"}]},
     {"utterances": [utterance(0, "네")], "context": CONTEXT | {"kind": "email"}},
     {"utterances": [{"start": 0, "end": 1, "speaker": "S", "role": "me", "text": "id 없음"}]},
+    # Past the last date Python can hold once turned into Korean time.
+    {"utterances": [utterance(0, "네")], "context": CONTEXT | {"occurred_at": "9999-12-31T23:59:00-12:00"}},
 ])
 def test_chunks_rejects_invalid_request(client, body) -> None:
     response = client.post("/api/v1/memory/chunks", json=body)

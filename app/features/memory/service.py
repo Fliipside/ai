@@ -1,19 +1,22 @@
 # [기능 처리] 대화 기억 API의 실제 작업
 # 청크 나누기 → 머리말 붙이기 → 임베딩, 질문 임베딩, 후보 재정렬, 대화 1건의 핵심 정보 추출,
-# 저장된 기억으로 관계도·타임라인 만들기를 합니다.
+# 저장된 기억으로 관계도·타임라인 만들기와 질문 답변을 합니다.
 # 저장·검색(pgvector)은 하지 않고 backend가 맡습니다.
 
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from app.core.errors import AppError
+from app.features.memory.answering import answer_question
 from app.features.memory.chunking import chunk_utterances, with_context
 from app.features.memory.extraction import MemoryBuilder, prompt_memory
-from app.features.memory.relations import build_graph, build_timeline
+from app.features.memory.relations import build_graph, build_timeline, visible_part
 from app.providers.llm.base import StructuredLLM
 from app.providers.rerank.base import Reranker
 from app.providers.text_embedding.base import TextEmbedder
 from app.schemas.memory import (
+    AskRequest,
+    AskResult,
     ChunkRequest,
     ChunkResult,
     CompanyMemory,
@@ -111,13 +114,13 @@ class ExtractionService:
         )
 
 
-def stored_memory(request: RelationRequest) -> CompanyMemory:
+def stored_memory(request: RelationRequest | AskRequest) -> CompanyMemory:
     state = request.memory
     return CompanyMemory(company=request.company, conversations=state.conversations, people=state.people,
                          facts=state.facts)
 
 
-def as_of_day(request: RelationRequest) -> str:
+def as_of_day(request: RelationRequest | AskRequest) -> str:
     # Due dates are Korean calendar days.
     day: date = request.as_of or datetime.now(ZoneInfo("Asia/Seoul")).date()
     return day.isoformat()
@@ -129,3 +132,23 @@ def relation_graph(request: RelationRequest) -> RelationGraph:
 
 def relation_timeline(request: RelationRequest) -> Timeline:
     return build_timeline(stored_memory(request), as_of_day(request))
+
+
+# Every fact goes into the prompt, earlier versions included, so change questions can be answered.
+# About 100 characters a line; past this the call gets slow and costly.
+MAX_ASK_FACTS = 1000
+
+
+class AskService:
+    """A question about one customer, answered from the stored memory only."""
+
+    def __init__(self, llm: StructuredLLM) -> None:
+        self.llm = llm
+
+    def ask(self, request: AskRequest) -> AskResult:
+        memory = visible_part(stored_memory(request))
+        if len(memory.facts) > MAX_ASK_FACTS:
+            raise AppError(status_code=413, code="MEMORY_TOO_LARGE",
+                           message=f"이 고객사의 기억이 너무 커서 한 번에 보낼 수 없습니다 (정보 {MAX_ASK_FACTS}개까지).")
+        return answer_question(self.llm, memory, request.question, request.passages,
+                               date.fromisoformat(as_of_day(request)))

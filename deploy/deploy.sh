@@ -24,13 +24,23 @@ fi
 set_env BACKEND_NETWORK "$network"
 
 # The workflow passes the image it just published, by digest (repo@sha256:...), so this
-# deploy cannot pull an image another run pushed to the shared tag. Saved to .env so manual
-# `docker compose` commands keep using the deployed image. Without it the tag is used.
+# deploy cannot pull an image another run pushed to the shared tag. The pulled image is then
+# tagged locally with the tag name, and compose runs that tag: `docker ps` shows the name
+# instead of a bare image ID, and manual `docker compose up -d` keeps the deployed image.
+# compose's default pull policy (missing) does not pull a tag that is already local.
+TAG_IMAGE=yjs0120/spring-boot-app:flipside-ai
 if [ -n "${AI_IMAGE:-}" ]; then
-    set_env AI_IMAGE "$AI_IMAGE"
+    docker pull "$AI_IMAGE"
+    docker tag "$AI_IMAGE" "$TAG_IMAGE"
+    # Older deploys saved the digest here; drop it so compose uses the tag.
+    if [ -f .env ]; then
+        { grep -v '^AI_IMAGE=' .env || true; } > .env.tmp
+        mv .env.tmp .env
+    fi
+else
+    docker compose pull
 fi
 
-docker compose pull
 docker compose up -d
 docker image prune -f
 

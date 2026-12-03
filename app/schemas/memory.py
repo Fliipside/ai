@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.schemas.voice import Utterance
 
@@ -22,13 +22,18 @@ def not_reserved(value: str) -> str:
     return value
 
 
-def korean_time_if_naive(value: datetime) -> datetime:
-    # Conversations are sorted by time; one without an offset cannot be compared with one that has
-    # it, so a missing offset is read as Korean time, where the recordings are made.
-    return value.replace(tzinfo=KST) if value.tzinfo is None else value
+def korean_time(value: datetime) -> datetime:
+    # Dates shown to the LLM and on screens ("내일까지" resolved from the conversation day) are
+    # Korean days, where the recordings are made. backend keeps times in UTC, so a meeting at
+    # 08:30 KST arrives as 23:30 the day before; a time without an offset is read as Korean time.
+    try:
+        return value.replace(tzinfo=KST) if value.tzinfo is None else value.astimezone(KST)
+    except OverflowError as exc:
+        # e.g. 9999-12-31T23:59-12:00 is past the last date Python can hold in Korean time.
+        raise ValueError("time is out of range") from exc
 
 
-ConversationTime = Annotated[datetime, AfterValidator(korean_time_if_naive)]
+ConversationTime = Annotated[datetime, AfterValidator(korean_time)]
 
 
 class StoredUtterance(Utterance):
@@ -44,11 +49,11 @@ class MemoryChunk(BaseModel):
 
 
 class InteractionContext(BaseModel):
-    # Becomes the "회사 | 날짜 미팅/통화 | 제목" header embedded with every chunk.
-    # occurred_at keeps the offset it was sent with; the header uses that local date.
+    # Becomes the "회사 | 날짜 미팅/통화 | 제목" header embedded with every chunk; the date is the
+    # Korean day, whatever offset occurred_at was sent with.
     company: str = Field(min_length=1)
     kind: InteractionKind
-    occurred_at: datetime
+    occurred_at: ConversationTime
     title: str
 
 
@@ -234,6 +239,47 @@ class ExtractResult(BaseModel):
     # (a person seen again, a promise now done, a fact replaced by a newer one).
     people: list[Person]
     facts: list[MemoryFact]
+
+
+# POST /memory/ask: a question answered from the stored memory only, no advice.
+
+class AskPassage(BaseModel):
+    id: str = Field(min_length=1)
+    # A chunk's embed_text from backend's search, so the answer can use the original wording.
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class AskRequest(BaseModel):
+    company: str = Field(min_length=1)
+    question: QueryText
+    # Send only what the viewer may see; facts of conversations left out are dropped.
+    memory: MemoryState
+    passages: list[AskPassage] = Field(default=[], max_length=10)
+    # "Today" for questions like what is overdue; today in Korea when left out.
+    as_of: date | None = None
+
+
+# What the LLM returns. Every field is required so the structured output schema stays strict.
+class AskAnswer(BaseModel):
+    answer: str
+    answerable: bool  # false when the records do not hold the answer
+    fact_ids: list[str]  # facts the answer is based on
+    passage_ids: list[str]
+
+    @field_validator("fact_ids", "passage_ids", mode="before")
+    @classmethod
+    def none_is_empty(cls, value):
+        # Models sometimes answer null for "none", which would cost a retry.
+        return [] if value is None else value
+
+
+class AskResult(BaseModel):
+    model: str
+    answer: str
+    # false: the stored memory does not hold the answer; show the answer as "기록 없음".
+    answerable: bool
+    fact_ids: list[str]  # facts the answer is based on (their source_utterance_ids lead to the original)
+    passage_ids: list[str]
 
 
 # POST /memory/graph and /memory/timeline: drawn from the stored memory, no LLM call.

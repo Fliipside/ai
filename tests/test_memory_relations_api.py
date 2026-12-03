@@ -165,6 +165,19 @@ def test_time_without_offset_is_korean_time(client) -> None:
 
     assert [e["conversation_id"] for e in entries] == [JOB1, JOB2]
     assert entries[0]["occurred_at"] == "2026-09-07T10:00:00+09:00"
+    assert entries[1]["occurred_at"] == "2026-09-07T11:00:00+09:00"
+
+
+def test_utc_time_shows_the_korean_day(client) -> None:
+    # backend keeps times in UTC: 08:30 in Korea on 9/7 arrives as 23:30 on 9/6.
+    memory = stored(FIRST)
+    memory["conversations"][0]["occurred_at"] = "2026-09-06T23:30:00Z"
+
+    entry = post(client, "timeline", memory)["entries"][0]
+    conversation = next(n for n in post(client, "graph", memory)["nodes"] if n["id"] == JOB1)
+
+    assert entry["occurred_at"] == "2026-09-07T08:30:00+09:00"
+    assert conversation["label"].startswith("2026-09-07 ")
 
 
 def test_due_date_that_is_not_a_date_counts_as_none(client) -> None:
