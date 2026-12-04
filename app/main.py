@@ -41,6 +41,19 @@ def create_error_content(code: str, message: str) -> dict[str, object]:
     return response.model_dump(mode="json")
 
 
+def preload_memory_models(settings: Settings) -> None:
+    from app.providers.rerank.cross_encoder import load_model as load_reranker
+    from app.providers.text_embedding.sentence_transformers import load_model as load_embedder
+
+    try:
+        load_embedder(settings.text_embedding_model)
+        load_reranker(settings.rerank_model)
+        logger.info("Memory search models loaded")
+    except Exception:
+        # Search requests report the real error (503) themselves.
+        logger.exception("Failed to preload memory search models")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     pipeline = build_voice_pipeline(settings)
@@ -53,7 +66,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 # Keep serving /health; voice requests report the real error themselves.
                 logger.exception("Failed to preload voice models")
+        if settings.memory_preload_models:
+            # In the background: /health answers meanwhile, and a search that comes first waits
+            # for the same load instead of starting another.
+            preload = asyncio.create_task(asyncio.to_thread(preload_memory_models, settings))
         yield
+        if settings.memory_preload_models and not preload.done():
+            preload.cancel()
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.settings = settings

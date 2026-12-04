@@ -90,6 +90,18 @@ def prompt_memory(memory: CompanyMemory) -> tuple[list[MemoryFact], list[MemoryF
     return open_promises, current
 
 
+# Without a voiceprint match every speaker comes as A, B... with role "unknown", our salesperson
+# too. Told nothing, the model left most of their facts unattributed and twice listed them as a
+# customer. Only these conversations get the note, so the others' prompts stay as they were.
+NO_SELLER_NOTE = ("화자 역할이 모두 미확인이다(목소리 등록 전). 말한 내용으로 우리 쪽 영업 담당자를 판단해, 그 화자가 "
+                  "말한(약속은 약속한) 정보의 speaker는 me로 쓰고 people에는 넣지 않는다. 누구인지 확실하지 않으면 "
+                  "라벨을 그대로 쓴다.")
+
+
+def seller_unknown(conversation: Conversation) -> bool:
+    return not any(u.role == "me" for u in conversation.utterances)
+
+
 def render_prompt(company: str, conversation: Conversation, memory: CompanyMemory, ids: PromptIds) -> str:
     when = format_date(conversation.occurred_at.date())
     lines = [
@@ -119,6 +131,8 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
     lines += ["", "이전에 기록된 정보 (id [종류] 말한 사람: 내용):"]
     lines += [f"- {ids.short[f.id]} [{f.type}] {said(f)}: {f.content}" for f in current] or ["- 없음"]
 
+    if seller_unknown(conversation):
+        lines += ["", NO_SELLER_NOTE]
     lines += ["", "대화 (발화 id | 화자 라벨(역할): 내용):"]
     lines += [
         f"[{ids.short[u.id]}] {speaker_label(u.role, u.speaker)}({ROLE_LABELS[u.role]}): {u.text}"
@@ -145,6 +159,8 @@ def render_link_prompt(company: str, conversation: Conversation, memory: Company
             lines.append(f"  · [{f.type}] {f.content}{status}")
     lines += ["", f"이번 대화: {when} {KIND_LABELS.get(conversation.kind, conversation.kind)} \"{conversation.title}\"",
               "(발화 id | 화자 라벨(역할): 내용)"]
+    if seller_unknown(conversation):
+        lines.append("화자 역할이 모두 미확인이다. 우리 쪽 영업 담당자로 보이는 화자는 known_person_id를 null로 둔다.")
     lines += [
         f"[{ids.short[u.id]}] {speaker_label(u.role, u.speaker)}({ROLE_LABELS[u.role]}): {u.text}"
         for u in conversation.utterances

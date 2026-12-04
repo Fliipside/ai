@@ -24,6 +24,12 @@ FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 MIN_CALL_SECONDS = 10
 
 
+def short_errors(exc: ValidationError) -> str:
+    """Where and why the reply did not fit, without its values: they hold customer names and facts."""
+    return "; ".join(f"{'.'.join(map(str, e['loc'])) or '(전체)'}: {e['msg']}"
+                     for e in exc.errors(include_url=False, include_input=False))[:1000]
+
+
 class TransientLLMError(Exception):
     """Timeout, dropped connection, rate limit or gateway 5xx: worth one more try."""
 
@@ -100,7 +106,7 @@ class GatewayLLM:
             try:
                 return schema.model_validate_json(FENCE.sub("", text.strip()))
             except ValidationError as exc:
-                error = str(exc)[:1000]
+                error = short_errors(exc)
                 logger.warning("LLM reply did not match %s: %s", schema.__name__, error)
                 self.usage["retries"] += 1
                 messages += [

@@ -24,6 +24,10 @@ QUERY_PROMPTS = {
 }
 
 encode_lock = threading.Lock()
+load_lock = threading.Lock()
+# Chunks are about 500 characters (fewer tokens). bge-m3 accepts 8192 tokens, and one very long
+# utterance at that length took minutes on CPU; past this the text is cut for its vector.
+MAX_TOKENS = 1024
 
 
 class SentenceTransformerEmbedder:
@@ -54,8 +58,15 @@ class SentenceTransformerEmbedder:
         return vectors.tolist()
 
 
-@lru_cache
 def load_model(model: str):
+    # Requests arriving together while the model loads must not load it twice (about 2 GB each).
+    with load_lock:
+        return _load_model(model)
+
+
+
+@lru_cache
+def _load_model(model: str):
     try:
         from sentence_transformers import SentenceTransformer
     except ImportError as exc:
@@ -65,7 +76,9 @@ def load_model(model: str):
             message="sentence-transformers가 설치되지 않았습니다.",
         ) from exc
     try:
-        return SentenceTransformer(model)
+        loaded = SentenceTransformer(model)
+        loaded.max_seq_length = min(loaded.max_seq_length or MAX_TOKENS, MAX_TOKENS)
+        return loaded
     except Exception as exc:
         logger.error("Failed to load embedding model %s: %s", model, exc)
         raise AppError(
@@ -73,3 +86,7 @@ def load_model(model: str):
             code="EMBEDDING_NOT_CONFIGURED",
             message="임베딩 모델을 불러올 수 없습니다.",
         ) from exc
+
+
+# scripts/compare_embeddings.py frees one model before loading the next.
+load_model.cache_clear = _load_model.cache_clear  # type: ignore[attr-defined]

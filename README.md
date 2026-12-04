@@ -87,7 +87,7 @@ python scripts/voice_benchmark.py data/voice/*.m4a \
 질문 ──▶ 임베딩 ──▶ 고객사·권한 필터 후 코사인 유사도 상위 10개 ──▶ 재정렬 ──▶ 근거 발화와 시점
 ```
 
-임베딩 모델은 `TEXT_EMBEDDING_MODEL`, 재정렬 모델은 `RERANK_MODEL`(기본 `BAAI/bge-reranker-v2-m3`)로 바꿀 수 있으며, 서로 다른 모델로 만든 벡터는 비교할 수 없습니다. 벡터 저장과 SQL 검색은 backend가 담당하고, 이 서비스는 청크 생성·임베딩·재정렬을 맡습니다. 두 모델은 첫 요청 때 한 번 불러오므로 첫 응답만 10초 안팎 걸립니다.
+임베딩 모델은 `TEXT_EMBEDDING_MODEL`, 재정렬 모델은 `RERANK_MODEL`(기본 `BAAI/bge-reranker-v2-m3`)로 바꿀 수 있으며, 서로 다른 모델로 만든 벡터는 비교할 수 없습니다. 벡터 저장과 SQL 검색은 backend가 담당하고, 이 서비스는 청크 생성·임베딩·재정렬을 맡습니다. `MEMORY_PRELOAD_MODELS=true`(운영 설정)이면 서버가 시작할 때 두 모델을 뒤에서 미리 불러옵니다. 아니면 첫 요청 때 불러오므로 첫 응답이 10초 안팎(모델을 처음 받는 서버는 약 4.6GB를 받느라 몇 분) 걸립니다. 동시에 여러 요청이 와도 모델은 한 번만 불러옵니다. 글은 1024토큰(약 1,500자)까지만 읽고 넘는 부분은 잘라서 계산합니다(청크는 보통 500자 안팎이라 영향 없음).
 
 ### 대화 기억 API
 
@@ -165,7 +165,7 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | ---- | ---- |
 | `app/features/memory/extraction.py`, `prompts/extraction_system.txt`, `prompts/linking_system.txt` | LLM 지시문(텍스트 파일), 대화별 추출, 사람 맞추기 전용 확인 호출, 사람 연결(이름 → 성+직함 → 문맥; 그 대화에 이름이 안 나오면 추정 연결로 표시), 기억 반영 |
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
-| `app/providers/llm/gateway.py` | 대회 LLM 게이트웨이(OpenAI 호환) 호출, 결과 형식 검사, 빈 응답·형식 오류·일시 오류 1회 재요청(전체 240초 안), 토큰 사용량 집계 |
+| `app/providers/llm/gateway.py` | 대회 LLM 게이트웨이(OpenAI 호환) 호출, 결과 형식 검사, 빈 응답·형식 오류·일시 오류 1회 재요청(질문 답변은 전체 240초, 정보 추출은 600초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |
 | `app/features/memory/answering.py`, `prompts/ask_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거 |
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
@@ -205,7 +205,7 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 - `occurred_at`은 UTC로 보내도 됩니다. 프롬프트의 대화 날짜("내일까지" 같은 기한 계산의 기준), 관계도·타임라인의 날짜는 모두 한국 날짜이고, 타임라인 응답의 `occurred_at`은 `+09:00`으로 돌려줍니다.
 - 대화·사람·정보 id는 종류가 달라도 서로 겹치면 안 되고, `company`, `me`는 쓸 수 없습니다(관계도의 고정 점 이름). 어기면 `422 INVALID_REQUEST`입니다. 대화 id로 UUID를 쓰면 걱정할 필요가 없습니다.
 - 이미 `memory.conversations`에 있는 대화를 다시 보내면 `409 CONVERSATION_ALREADY_EXTRACTED`입니다. 같은 정보가 두 번 쌓이는 것을 막습니다.
-- 이전 기억에 사람이 있으면 LLM을 2번 부릅니다. 1번째는 정보·사람 추출, 2번째는 이번 대화의 고객 화자가 이전에 만난 누구인지만 따로 확인합니다(근거 발화가 있을 때만 바꾸고, 모르겠으면 1번째 결과를 그대로 둡니다. 2번째가 실패해도 1번째 결과로 응답합니다). 보통 20~60초 걸립니다. ai는 호출 1번을 최대 120초, 다시 시도까지 합쳐 최대 240초로 제한하므로(시간이 다 되면 진행 중인 호출도 끊습니다) 최악은 약 480초이고, backend 요청 타임아웃은 540초로 잡습니다. backend가 먼저 포기하면 ai는 끝까지 실행해 비용만 쓰고, 다시 보내면 비용이 두 번 듭니다. 녹음 분석처럼 작업 큐에서 처리하는 것을 권장합니다.
+- 이전 기억에 사람이 있으면 LLM을 2번 부릅니다. 1번째는 정보·사람 추출, 2번째는 이번 대화의 고객 화자가 이전에 만난 누구인지만 따로 확인합니다(근거 발화가 있을 때만 바꾸고, 모르겠으면 1번째 결과를 그대로 둡니다. 2번째가 실패해도 1번째 결과로 응답합니다). 짧은 대화는 보통 20~60초, 1시간 안팎의 긴 회의(발화 150~650개)는 2~3분 걸립니다. 긴 회의는 LLM이 보이지 않게 생각하는 양도 많고 정보도 수십 개라, 정보 추출은 호출 1번을 최대 420초, 다시 시도까지 합쳐 최대 600초로 제한하고 답 길이도 16,000토큰까지 둡니다(시간이 다 되면 진행 중인 호출도 끊습니다). 호출이 2번이므로 최악은 약 1,200초이고, backend 요청 타임아웃은 1,300초로 잡습니다. backend가 먼저 포기하면 ai는 끝까지 실행해 비용만 쓰고, 다시 보내면 비용이 두 번 듭니다. 녹음 분석처럼 작업 큐에서 처리하는 것을 권장합니다.
 - 다시 시도: 빈 응답, 형식이 맞지 않는 답, 일시적인 게이트웨이 오류(시간 초과·연결 끊김·429·5xx)는 남은 시간 안에서 1번 더 요청합니다.
 - 사람, 남은 약속, 현재 정보(대체되지 않은 정보)는 매번 LLM에 모두 들어갑니다. 합계가 600개를 넘으면 `413 MEMORY_TOO_LARGE`로 거절합니다. 한 고객사와 대화 20건이면 약 200개입니다.
 - 같은 고객사의 대화는 날짜 순서대로 하나씩 처리해야 합니다. 동시에 보내면 서로의 결과를 모른 채 추출해 약속 완료·정보 변경을 놓칩니다. 실패한 대화를 나중에 다시 보내는 것처럼 이미 저장된 대화보다 이른 대화를 보내도 추출은 합니다. 그 대화의 정보가 나중 대화의 정보와 같은 내용이면 나중 정보가 현재 정보로 남고(이른 정보는 나중 정보로 바뀐 것으로 연결), 나중 대화의 약속을 완료로 바꾸지도 않습니다. 다만 그 대화에서 한 약속을 나중 대화에서 이미 지켰어도 알 수 없어 남은 약속으로 남습니다. 그래서 실패한 대화는 같은 고객사의 다음 대화보다 먼저 다시 처리하는 것이 좋습니다.
@@ -318,11 +318,12 @@ compose 프로젝트는 달라도 ai 컨테이너가 backend의 Docker 네트워
 | ---- | ---- | ---- |
 | `GROQ_API_KEY` | (비밀값) | Groq Whisper STT. `env_file`로 주입 |
 | `HF_TOKEN` | (비밀값) | pyannote 모델 다운로드. `pyannote/speaker-diarization-community-1` 약관에 동의한 계정의 토큰. `env_file`로 주입 |
-| `LLM_API_KEY` | (비밀값) | 정보 추출(`/memory/extract`)용 LLM 게이트웨이 키. 없으면 `/extract`만 503. `env_file`로 주입 |
+| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 게이트웨이 키. 없으면 이 둘만 503. `env_file`로 주입 |
 | `DIARIZATION_ENGINE` | `pyannote` | 이미지에 pyannote만 들어 있음 |
-| `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 모델을 불러와 첫 요청이 기다리지 않게 함 |
+| `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 음성 모델을 불러와 첫 요청이 기다리지 않게 함 |
+| `MEMORY_PRELOAD_MODELS` | `true` (권장) | 시작할 때 대화 기억 검색 모델(임베딩·재정렬)을 뒤에서 불러옴. `/health`는 기다리지 않음 |
 
-- 모델 캐시: 이미지가 `HF_HUB_CACHE=/models/huggingface`로 고정합니다. `/models`에 볼륨을 붙여 컨테이너를 다시 만들어도 모델을 유지합니다. 음성 모델은 약 32MB이고, 대화 기억의 임베딩·재정렬 모델(bge-m3, bge-reranker-v2-m3, 각 약 2.3GB)은 `/chunks`·`/embed-query`·`/rerank`를 처음 부를 때 받습니다. `/extract`·`/graph`·`/timeline`은 이 모델이 필요 없습니다. `ENV_FILE`에는 `HF_HUB_CACHE`를 적지 않습니다(적으면 이미지 값을 덮어씁니다).
+- 모델 캐시: 이미지가 `HF_HUB_CACHE=/models/huggingface`로 고정합니다. `/models`에 볼륨을 붙여 컨테이너를 다시 만들어도 모델을 유지합니다. 음성 모델은 약 32MB이고, 대화 기억의 임베딩·재정렬 모델(bge-m3, bge-reranker-v2-m3, 각 약 2.3GB)은 `MEMORY_PRELOAD_MODELS=true`이면 시작할 때 뒤에서, 아니면 `/chunks`·`/embed-query`·`/rerank`를 처음 부를 때 받습니다. `/extract`·`/graph`·`/timeline`은 이 모델이 필요 없습니다. `ENV_FILE`에는 `HF_HUB_CACHE`를 적지 않습니다(적으면 이미지 값을 덮어씁니다).
 - 상태 확인: `GET /health`. `VOICE_PRELOAD_MODELS=true`이면 모델을 불러온 뒤에 응답하기 시작합니다. 다만 모델 로드에 실패해도 200을 돌려주므로(음성 요청이 503 `DIARIZATION_NOT_CONFIGURED`로 알림), 배포 스크립트가 로그의 `Failed to preload voice models`를 따로 확인합니다.
 - 분석은 녹음 길이에 따라 몇 분 걸리므로 backend의 호출 timeout을 넉넉하게 둡니다.
 
@@ -360,7 +361,7 @@ docker run --rm -p 8000:8000 --env-file <GROQ_API_KEY, HF_TOKEN, LLM_API_KEY만 
 | `POST /api/v1/memory/chunks` | 대화 1건의 발화 목록 | 200       |
 | `POST /api/v1/memory/embed-query` | 질문 | 200       |
 | `POST /api/v1/memory/rerank` | 질문과 후보 청크 | 200       |
-| `POST /api/v1/memory/extract` | 대화 1건과 저장된 기억 | 200 (20~60초, 최대 약 480초) |
+| `POST /api/v1/memory/extract` | 대화 1건과 저장된 기억 | 200 (짧은 대화 20~60초, 긴 회의 2~3분, 최대 약 1,200초) |
 | `POST /api/v1/memory/graph` | 저장된 기억 | 200 |
 | `POST /api/v1/memory/timeline` | 저장된 기억 | 200 |
 | `POST /api/v1/memory/ask` | 질문과 저장된 기억 | 200 (5~20초) |

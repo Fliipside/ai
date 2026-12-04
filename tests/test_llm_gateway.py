@@ -239,3 +239,28 @@ def test_request_still_running_at_the_limit_is_cancelled() -> None:
     assert error.value.code == "LLM_UNAVAILABLE"
     assert time.monotonic() - started < 1
     assert client.cancelled == len(client.calls) == 2
+
+
+def test_reply_values_stay_out_of_logs_and_errors(caplog) -> None:
+    # The reply holds customer names and facts; only where and why it failed may be shown.
+    llm = ScriptedGateway(['{"answer": "박지훈 대리가 3억에 동의", "score": "높음"}'] * 2)
+
+    with pytest.raises(AppError) as error:
+        llm.generate("지시", "입력", Reply)
+
+    assert "score" in error.value.message
+    assert "박지훈" not in error.value.message and "높음" not in error.value.message
+    assert "박지훈" not in caplog.text and "높음" not in caplog.text
+    assert "높음" not in llm.sent[1][-1]["content"]
+
+
+def test_extraction_gets_longer_limits_than_ask() -> None:
+    # An hour-long meeting took up to 160 seconds a call and about 13,000 characters of reply.
+    from app.core.config import Settings
+    from app.providers.llm import create_llm
+
+    settings = Settings(llm_api_key="test")
+    ask, extraction = create_llm(settings), create_llm(settings, extraction=True)
+
+    assert (ask.call_timeout, ask.total_timeout, ask.max_tokens) == (120, 240, 4096)
+    assert (extraction.call_timeout, extraction.total_timeout, extraction.max_tokens) == (420, 600, 16000)

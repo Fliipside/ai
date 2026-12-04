@@ -263,8 +263,8 @@ def test_llm_errors_reach_backend_with_their_code() -> None:
 def test_gateway_client_is_created_once_per_process(monkeypatch) -> None:
     created = []
 
-    def fake_create_llm(settings):
-        created.append(settings)
+    def fake_create_llm(settings, extraction=False):
+        created.append(extraction)
         return ScriptedLLM(REPLIES)
 
     monkeypatch.setattr(memory_api, "create_llm", fake_create_llm)
@@ -273,14 +273,15 @@ def test_gateway_client_is_created_once_per_process(monkeypatch) -> None:
         assert client.post("/api/v1/memory/extract",
                            json={"company": "누리정밀", "conversation": conv}).status_code == 200
 
-    assert len(created) == 1
+    # Once, with the longer limits extraction needs.
+    assert created == [True]
 
 
 def test_missing_llm_key_returns_503(monkeypatch) -> None:
     from app.core.config import Settings
     from app.providers.llm import create_llm
 
-    monkeypatch.setattr(memory_api, "create_llm", lambda _settings: create_llm(Settings(llm_api_key="")))
+    monkeypatch.setattr(memory_api, "create_llm", lambda _settings, **options: create_llm(Settings(llm_api_key=""), **options))
 
     response = TestClient(create_app()).post("/api/v1/memory/extract",
                                              json={"company": "누리정밀", "conversation": FIRST})

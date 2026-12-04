@@ -14,6 +14,7 @@ services:
     environment:
       DIARIZATION_ENGINE: pyannote
       VOICE_PRELOAD_MODELS: "true"
+      MEMORY_PRELOAD_MODELS: "true"
     volumes:
       # HF_HUB_CACHE=/models/huggingface in the image; keeps models across re-creates.
       - models:/models
