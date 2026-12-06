@@ -4,7 +4,7 @@
 
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from app.core.errors import AppError
@@ -31,6 +31,20 @@ LINKING_PROMPT = (PROMPTS / "linking_system.txt").read_text(encoding="utf-8").st
 
 def format_date(value: date) -> str:
     return f"{value.isoformat()} ({value.strftime('%a')})"
+
+
+WEEKDAYS = "월화수목금토일"
+
+
+def week_calendar(day: date) -> str:
+    """This week's and next week's dates with their weekdays. Given these, a small model reads
+    "다음 주 화요일" off the list instead of counting days (gpt-6-luna got 17 of 171 deadlines wrong)."""
+    monday = day - timedelta(days=day.weekday())
+    weeks = [
+        f"{name}: " + ", ".join(f"{(start + timedelta(n)).isoformat()}({WEEKDAYS[n]})" for n in range(7))
+        for name, start in (("이번 주", monday), ("다음 주", monday + timedelta(days=7)))
+    ]
+    return "날짜 참고 (대화 날짜 기준):\n" + "\n".join(weeks)
 
 
 def speaker_label(role: str, speaker: str) -> str:
@@ -107,6 +121,7 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
     lines = [
         f"고객사: {company}",
         f"대화: {when} {KIND_LABELS.get(conversation.kind, conversation.kind)} \"{conversation.title}\"",
+        week_calendar(conversation.occurred_at.date()),
         "",
         "지금까지 알려진 고객 쪽 사람 (id 이름·직함, 역할, 나온 대화):",
     ]

@@ -86,6 +86,17 @@ def test_prompt_dates_are_korean_days() -> None:
     assert "대화: 2026-09-07 (Mon) 미팅" in render_prompt("누리정밀", early, memory, PromptIds(memory, early))
 
 
+def test_prompt_lists_this_and_next_week_for_deadlines() -> None:
+    # "다음 주 화요일까지" is read off the list instead of counted by the model.
+    from app.features.memory.extraction import PromptIds, render_prompt
+
+    memory = CompanyMemory(company="누리정밀", conversations=[], people=[], facts=[])
+    prompt = render_prompt("누리정밀", FIRST, memory, PromptIds(memory, FIRST))
+
+    assert "이번 주: 2026-09-07(월), 2026-09-08(화)" in prompt
+    assert "다음 주: 2026-09-14(월), 2026-09-15(화)" in prompt and "2026-09-20(일)" in prompt
+
+
 def test_conversations_are_extracted_in_date_order_with_earlier_memory() -> None:
     _, llm = build()
 
