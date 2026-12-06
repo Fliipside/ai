@@ -167,7 +167,7 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
 | `app/providers/llm/gateway.py` | OpenAI 호환 LLM(OpenAI, 대회 게이트웨이) 호출, 결과 형식 검사(JSON 앞뒤에 붙은 문장은 무시), 빈 응답·형식 오류·일시 오류 1회 재요청(질문 답변은 전체 240초, 정보 추출은 600초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |
-| `app/features/memory/answering.py`, `prompts/ask_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거 |
+| `app/features/memory/answering.py`, `prompts/ask_system.txt`, `prompts/ask_more_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거(초안 → 빠진 정보 덧붙이기, 기한 지남은 코드가 계산) |
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
 | `scripts/ask_eval.py` | 위 기억으로 정답 질문에 답하고 LLM이 채점 (질문 답변 품질 평가) |
 
@@ -238,10 +238,10 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 3. `fact_ids`·`passage_ids`는 답의 근거입니다. 화면에서 "근거 보기"로 정보의 `source_utterance_ids`(원문)나 청크로 이동할 수 있습니다.
 4. `answerable`이 `false`면 기록에 답이 없다는 뜻입니다(근거를 하나도 가리키지 못한 답도 `false`). 화면에서 "기록 없음"으로 구분해 보여 주세요.
 
-- LLM 1번 호출, 보통 5~20초, 질문 1개 약 30~50원(정가 기준).
+- LLM 2번 호출: 1) 관련 기록을 한 문장씩 쓴 초안, 2) 초안 근거와 같은 대화에서 나온 다른 정보를 보여 주고 빠진 것을 덧붙이기(2번째가 실패하면 초안으로 답). 기한이 지났는지는 코드가 `as_of`로 계산해 기록에 표시합니다. gpt-6-luna(사고량 medium) 기준 보통 15~25초, 질문 1개 약 2원(정가 기준).
 - 정보가 1000개를 넘으면 `413 MEMORY_TOO_LARGE`. 그 밖의 오류는 `/extract`와 같습니다(`502`, `503`, `422`).
 
-품질 평가: `python scripts/ask_eval.py`는 `memory_eval.py`가 만든 기억으로 시나리오의 정답 질문에 `/ask`와 같은 방식(볼 수 있는 대화만, 검색 상위 3개 발췌)으로 답한 뒤 LLM이 정답과 비교해 채점합니다. 시나리오 20개(5번째마다), 질문 131개에서 맞음 122개(93.1%), 일부 9개, 틀림 0개, 조언 섞임 0개였고, 근거에 정답 발화가 들어간 비율은 96/96, 볼 수 없는 대화를 묻는 질문 5개는 모두 "기록에서 찾을 수 없습니다"로 답했습니다. "일부"는 대부분 추출 단계에서 빠진 세부 정보 때문입니다.
+품질 평가: `python scripts/ask_eval.py`는 `memory_eval.py`가 만든 기억으로 시나리오의 정답 질문에 `/ask`와 같은 방식(볼 수 있는 대화만, 검색 상위 3개 발췌)으로 답한 뒤 LLM이 정답과 비교해 채점합니다. 시나리오 20개(5번째마다), 질문 131개에서 맞음 122개(93.1%), 일부 9개, 틀림 0개, 조언 섞임 0개였고, 근거에 정답 발화가 들어간 비율은 96/96, 볼 수 없는 대화를 묻는 질문 5개는 모두 "기록에서 찾을 수 없습니다"로 답했습니다. "일부"는 대부분 추출 단계에서 빠진 세부 정보 때문입니다. 여기까지는 `claude-sonnet-5-5`로 잰 값이고, 지금 기본인 `gpt-6-luna`는 처음 보는 시나리오(질문 약 200개씩)에서 채점 모델 2개(`claude-sonnet-5-5`, `gpt-6.2-sol`) 평균 약 73~78%였습니다(같은 설정을 다시 돌려도 ±4점). 차이는 주로 "지킨 약속은?" 같은 목록형 질문에서 일부를 빠뜨리는 것입니다.
 
 ## 로컬 실행
 

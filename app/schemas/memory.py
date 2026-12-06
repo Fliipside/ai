@@ -260,10 +260,11 @@ class AskRequest(BaseModel):
 
 
 # What the LLM returns. Every field is required so the structured output schema stays strict.
-class AskAnswer(BaseModel):
-    answer: str
-    answerable: bool  # false when the records do not hold the answer
-    fact_ids: list[str]  # facts the answer is based on
+# The answer comes as one sentence per point: written as one paragraph, a small model (gpt-6-luna)
+# dropped details while compressing them; one sentence per fact keeps them.
+class AskPoint(BaseModel):
+    text: str
+    fact_ids: list[str]  # facts this sentence is based on
     passage_ids: list[str]
 
     @field_validator("fact_ids", "passage_ids", mode="before")
@@ -271,6 +272,16 @@ class AskAnswer(BaseModel):
     def none_is_empty(cls, value):
         # Models sometimes answer null for "none", which would cost a retry.
         return [] if value is None else value
+
+
+class AskDraft(BaseModel):
+    answerable: bool  # false when the records do not hold the answer
+    points: list[AskPoint]
+
+
+class AskMissing(BaseModel):
+    """Related facts the draft left out, added after it."""
+    missing: list[AskPoint]
 
 
 class AskResult(BaseModel):
