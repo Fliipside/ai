@@ -249,13 +249,16 @@ class MemoryBuilder:
         people, kept = [], []
         for p in with_own_labels(extraction, speakers).people:
             chosen = by_id.get(decided.get(p.speaker) or "")
-            # Not sure here means no better answer: the extraction's own guess stays (it is right
-            # more often than not). A name said in this conversation also stays, unless only the
-            # speaker says it and it is another known person's ("김서연 과장님께 전달했습니다").
+            if chosen is None:
+                # Not confirmed here: a link the extraction only guessed (no name said in this
+                # conversation) is dropped; a wrong name on a person is worse than none.
+                kept.append(without_guess(memory, conversation, p))
+                continue
+            # A name said in this conversation stays, unless only the speaker says it and it is
+            # another known person's ("김서연 과장님께 전달했습니다").
             name = full_name(p)
-            if chosen is None or name and said_of(conversation, p.speaker, name, clean(p.name),
-                                                  fits=not any(k.name == name and k is not chosen
-                                                               for k in memory.people)):
+            if name and said_of(conversation, p.speaker, name, clean(p.name),
+                                fits=not any(k.name == name and k is not chosen for k in memory.people)):
                 kept.append(p)
                 continue
             # A name or surname not said for this speaker was copied from a guess; drop it so the
@@ -272,6 +275,19 @@ class MemoryBuilder:
             }))
         # Matched speakers first, so a kept guess cannot take a person a matched speaker is.
         return extraction.model_copy(update={"people": people + kept})
+
+
+def without_guess(memory: CompanyMemory, conversation: Conversation, extracted: ExtractedPerson) -> ExtractedPerson:
+    """The speaker without a link to a known person that this conversation gives no name for:
+    such a link was guessed from context, and about one in four of those put the speaker on the
+    wrong person. A name or surname not said here was copied from that guess and goes with it."""
+    _, inferred = find_person(memory, conversation, extracted, set())
+    if not inferred:
+        return extracted
+    surname, title = clean(extracted.surname), clean(extracted.title)
+    said_surname = surname and title and named_in(conversation, surname + title.split()[-1])
+    return extracted.model_copy(update={"known_person_id": None, "name": None,
+                                        "surname": surname if said_surname else None})
 
 
 def full_name(extracted: ExtractedPerson) -> str | None:

@@ -461,13 +461,29 @@ def test_name_others_call_the_speaker_by_keeps_the_guess() -> None:
     assert spoke_as(memory) == {"박지훈": [], "김서연": ["SPEAKER_01"]}
 
 
-def test_unsure_or_unsupported_match_keeps_the_extraction_guess() -> None:
+def test_unsure_or_unsupported_match_leaves_a_guessed_speaker_apart() -> None:
+    # Nobody is named in the second meeting, so the extraction's links are guesses; unconfirmed,
+    # they are dropped with the names copied from them: a wrong name is worse than none.
     unsure = matched([link("SPEAKER_01", None, []), link("SPEAKER_02", None, [])])
     # An id without evidence from this conversation counts as unsure.
     no_evidence = matched([link("SPEAKER_01", "P2", []), link("SPEAKER_02", "P1", ["U99"])])
 
     for memory in (unsure, no_evidence):
-        assert spoke_as(memory) == {"박지훈": ["SPEAKER_01"], "김서연": ["SPEAKER_02"]}
+        named = {p.name: [s for c, s in p.appearances if c == "I2"] for p in memory.people if p.name}
+        assert named == {"박지훈": [], "김서연": []}
+        assert sorted(s for p in memory.people if not p.name for _, s in p.appearances) == ["SPEAKER_01", "SPEAKER_02"]
+
+
+def test_unsure_match_keeps_a_name_said_in_the_conversation() -> None:
+    later = conversation("I2", 14, [
+        ("SPEAKER_00", "me", "박지훈 대리님, 견적 보셨어요?"),
+        ("SPEAKER_01", "customer", "네, 봤습니다."),
+    ])
+
+    memory = matched([link("SPEAKER_01", None, [])], later=later,
+                     second=[person("SPEAKER_01", name="박지훈", known_person_id="P1")])
+
+    assert spoke_as(memory) == {"박지훈": ["SPEAKER_01"], "김서연": []}
 
 
 def test_failed_matching_call_keeps_the_extraction() -> None:
