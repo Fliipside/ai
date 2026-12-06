@@ -58,15 +58,18 @@ class Settings(BaseSettings):
     # does not wait for them (about 2 GB each, downloaded on the first run).
     memory_preload_models: bool = False
 
-    # LLM that extracts key information from conversations (OpenAI-compatible gateway).
+    # LLM for /extract and /ask: any OpenAI-compatible API. gpt-6-luna on OpenAI directly (the contest
+    # gateway is not reachable from the server); for the gateway set LLM_BASE_URL=https://gateway.aitestbed.kr/v1.
+    # gpt-6-luna costs about a tenth of claude-sonnet-5-5; its accuracy against it is in README (핵심 정보 추출·관계 기억 구성).
     llm_api_key: SecretStr = SecretStr("")
-    llm_base_url: str = "https://gateway.aitestbed.kr/v1"
-    llm_model: str = "claude-sonnet-5-5"
-    # Passed to the gateway as reasoning_effort (low | medium | high); empty = model default.
-    # low keeps hidden reasoning small on short conversations (it was ~90% of the bill on Opus at
-    # the default); an hour-long meeting still used about 11,000 reasoning tokens.
-    llm_reasoning_effort: str | None = "low"
-
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_model: str = "gpt-6-luna"
+    # Sent as reasoning_effort (low | medium | high); empty = model default. With gpt-6-luna, /ask at
+    # medium answered 3 points better on unseen scenarios than at low (about 20 s and 2 won a question).
+    llm_reasoning_effort: str | None = "medium"
+    # /extract only; empty = LLM_REASONING_EFFORT. gpt-6-luna kept more of each meeting at medium than
+    # at low (question answering on its memory 79.7% -> 81.2%) for about 2 won a conversation.
+    llm_extraction_reasoning_effort: str | None = "medium"
 
 @lru_cache
 def get_settings() -> Settings:

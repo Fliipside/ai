@@ -25,7 +25,7 @@ app/
 │   ├── speaker_embedding/   # pyannote.py, sherpa_onnx.py
 │   ├── text_embedding/      # sentence_transformers.py (bge-m3 등)
 │   ├── rerank/              # cross_encoder.py (bge-reranker-v2-m3)
-│   └── llm/                 # gateway.py (대회 LLM 게이트웨이)
+│   └── llm/                 # gateway.py (OpenAI 호환 LLM: 기본 OpenAI gpt-6-luna, 대회 게이트웨이도 가능)
 ├── core/                # 환경 설정과 공통 오류
 └── utils/               # 오디오 변환 등 공통 도구
 scripts/                 # 벤치마크·평가 스크립트
@@ -165,18 +165,18 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | ---- | ---- |
 | `app/features/memory/extraction.py`, `prompts/extraction_system.txt`, `prompts/linking_system.txt` | LLM 지시문(텍스트 파일), 대화별 추출, 사람 맞추기 전용 확인 호출, 사람 연결(이름 → 성+직함 → 문맥; 그 대화에 이름이 안 나오면 추정 연결로 표시), 기억 반영 |
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
-| `app/providers/llm/gateway.py` | 대회 LLM 게이트웨이(OpenAI 호환) 호출, 결과 형식 검사, 빈 응답·형식 오류·일시 오류 1회 재요청(질문 답변은 전체 240초, 정보 추출은 600초 안), 토큰 사용량 집계 |
+| `app/providers/llm/gateway.py` | OpenAI 호환 LLM(OpenAI, 대회 게이트웨이) 호출, 결과 형식 검사(JSON 앞뒤에 붙은 문장은 무시), 빈 응답·형식 오류·일시 오류 1회 재요청(질문 답변은 전체 240초, 정보 추출은 600초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |
 | `app/features/memory/answering.py`, `prompts/ask_system.txt` (`AskService`, `/ask`) | 질문 답변: 저장된 기억 + 검색된 원문 → 기록에 있는 사실만으로 답과 근거 |
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
 | `scripts/ask_eval.py` | 위 기억으로 정답 질문에 답하고 LLM이 채점 (질문 답변 품질 평가) |
 
-기본 모델은 `claude-sonnet-5-5`에 사고량 `low`입니다(`LLM_MODEL`, `LLM_REASONING_EFFORT`). Opus는 답보다 숨은 사고 토큰이 10배 넘게 나와 비용의 약 90%를 차지했고, Sonnet low는 비용이 약 15분의 1이면서 정보 찾기 점수는 비슷하거나 높았습니다. `LLM_API_KEY`는 팀 공유 키라 `.env`에만 넣고 커밋하지 않습니다.
+기본 모델은 OpenAI의 `gpt-6-luna`에 사고량 `medium`입니다(`LLM_MODEL`, `LLM_BASE_URL`, `LLM_REASONING_EFFORT`, 정보 추출만 따로 `LLM_EXTRACTION_REASONING_EFFORT`). 서버에서 대회 게이트웨이에 연결되지 않아 OpenAI에 직접 연결하며, 게이트웨이를 쓰려면 `LLM_BASE_URL=https://gateway.aitestbed.kr/v1`을 넣습니다. 비용은 `claude-sonnet-5-5`의 약 10분의 1(대화 1건 추출 약 2원)입니다. 같은 시나리오 40개에서 `claude-sonnet-5-5`와 비교하면 정보 찾기(83% 대 83%), 말한 사람(97% 대 98%), 약속 완료 여부(95% 대 92%)는 비슷하고, 이름이 안 나온 대화의 같은 고객 잇기(37% 대 56%)와 역할 맞히기(35% 대 60%)는 낮지만, 확실하지 않으면 "이름 모름"·"역할 미상"으로 두어 다른 사람을 잘못 합치는 일은 더 적습니다(15명 대 25명). `LLM_API_KEY`는 `.env`에만 넣고 커밋하지 않습니다.
 
 ```bash
 python -m pip install -e ".[llm]"
 python scripts/memory_eval.py --gold          # LLM 없이 정답으로 기억·관계도 만들기 (채점 확인용)
-python scripts/memory_eval.py                 # 전체 평가 (대화 310건, 약 7천 원)
+python scripts/memory_eval.py                 # 전체 평가 (대화 310건, gpt-6-luna 약 700원)
 python scripts/memory_eval.py fixtures/sales/s01*.json   # 일부만 평가
 ```
 
@@ -205,7 +205,7 @@ ai는 기억을 저장하지 않습니다. backend 흐름:
 - `occurred_at`은 UTC로 보내도 됩니다. 프롬프트의 대화 날짜("내일까지" 같은 기한 계산의 기준), 관계도·타임라인의 날짜는 모두 한국 날짜이고, 타임라인 응답의 `occurred_at`은 `+09:00`으로 돌려줍니다.
 - 대화·사람·정보 id는 종류가 달라도 서로 겹치면 안 되고, `company`, `me`는 쓸 수 없습니다(관계도의 고정 점 이름). 어기면 `422 INVALID_REQUEST`입니다. 대화 id로 UUID를 쓰면 걱정할 필요가 없습니다.
 - 이미 `memory.conversations`에 있는 대화를 다시 보내면 `409 CONVERSATION_ALREADY_EXTRACTED`입니다. 같은 정보가 두 번 쌓이는 것을 막습니다.
-- 이전 기억에 사람이 있으면 LLM을 2번 부릅니다. 1번째는 정보·사람 추출, 2번째는 이번 대화의 고객 화자가 이전에 만난 누구인지만 따로 확인합니다(근거 발화가 있을 때만 바꾸고, 모르겠으면 1번째 결과를 그대로 둡니다. 2번째가 실패해도 1번째 결과로 응답합니다). 짧은 대화는 보통 20~60초, 1시간 안팎의 긴 회의(발화 150~650개)는 2~3분 걸립니다. 긴 회의는 LLM이 보이지 않게 생각하는 양도 많고 정보도 수십 개라, 정보 추출은 호출 1번을 최대 420초, 다시 시도까지 합쳐 최대 600초로 제한하고 답 길이도 16,000토큰까지 둡니다(시간이 다 되면 진행 중인 호출도 끊습니다). 호출이 2번이므로 최악은 약 1,200초이고, backend 요청 타임아웃은 1,300초로 잡습니다. backend가 먼저 포기하면 ai는 끝까지 실행해 비용만 쓰고, 다시 보내면 비용이 두 번 듭니다. 녹음 분석처럼 작업 큐에서 처리하는 것을 권장합니다.
+- 이전 기억에 사람이 있으면 LLM을 2번 부릅니다. 1번째는 정보·사람 추출, 2번째는 이번 대화의 고객 화자가 이전에 만난 누구인지만 따로 확인합니다(근거 발화가 있을 때만 바꾸고, 모르겠으면 1번째 결과를 그대로 둡니다. 2번째가 실패해도 1번째 결과로 응답합니다). 짧은 대화는 보통 20~60초, 1시간 안팎의 긴 회의(발화 150~650개)는 2~3분 걸립니다. 긴 회의는 LLM이 보이지 않게 생각하는 양도 많고 정보도 수십 개라, 정보 추출은 호출 1번을 최대 420초, 다시 시도까지 합쳐 최대 600초로 제한하고 답 길이도 32,000토큰까지 둡니다(gpt-6-luna는 보이지 않게 생각한 양도 여기에 들어가, 정보 170개짜리 회의는 약 18,000토큰을 썼습니다)(시간이 다 되면 진행 중인 호출도 끊습니다). 호출이 2번이므로 최악은 약 1,200초이고, backend 요청 타임아웃은 1,300초로 잡습니다. backend가 먼저 포기하면 ai는 끝까지 실행해 비용만 쓰고, 다시 보내면 비용이 두 번 듭니다. 녹음 분석처럼 작업 큐에서 처리하는 것을 권장합니다.
 - 다시 시도: 빈 응답, 형식이 맞지 않는 답, 일시적인 게이트웨이 오류(시간 초과·연결 끊김·429·5xx)는 남은 시간 안에서 1번 더 요청합니다.
 - 사람, 남은 약속, 현재 정보(대체되지 않은 정보)는 매번 LLM에 모두 들어갑니다. 합계가 600개를 넘으면 `413 MEMORY_TOO_LARGE`로 거절합니다. 한 고객사와 대화 20건이면 약 200개입니다.
 - 같은 고객사의 대화는 날짜 순서대로 하나씩 처리해야 합니다. 동시에 보내면 서로의 결과를 모른 채 추출해 약속 완료·정보 변경을 놓칩니다. 실패한 대화를 나중에 다시 보내는 것처럼 이미 저장된 대화보다 이른 대화를 보내도 추출은 합니다. 그 대화의 정보가 나중 대화의 정보와 같은 내용이면 나중 정보가 현재 정보로 남고(이른 정보는 나중 정보로 바뀐 것으로 연결), 나중 대화의 약속을 완료로 바꾸지도 않습니다. 다만 그 대화에서 한 약속을 나중 대화에서 이미 지켰어도 알 수 없어 남은 약속으로 남습니다. 그래서 실패한 대화는 같은 고객사의 다음 대화보다 먼저 다시 처리하는 것이 좋습니다.
@@ -281,7 +281,7 @@ uvicorn app.main:app --reload
 | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Docker Hub 로그인 정보 (backend 저장소와 같은 값) |
 | `SSH_KNOWN_HOSTS` | 서버의 **공개** 호스트 키(`known_hosts` 형식 한 줄 이상). 배포는 이 키와 일치하는 서버에만 접속합니다 |
 | `ENV_FILE` | 서버의 `ai.env`가 될 내용. `GROQ_API_KEY=...`, `HF_TOKEN=...` 두 줄 |
-| `LLM_API_KEY` | LLM 게이트웨이 팀 공용 키(값만). 배포할 때 `ai.env` 끝에 `LLM_API_KEY=...` 줄로 붙고, `ENV_FILE`에 같은 줄이 있어도 이 값이 쓰입니다. 비어 있으면 배포가 멈춥니다 |
+| `LLM_API_KEY` | LLM API 키(값만, 기본 설정은 OpenAI 키). 배포할 때 `ai.env` 끝에 `LLM_API_KEY=...` 줄로 붙고, `ENV_FILE`에 같은 줄이 있어도 이 값이 쓰입니다. 비어 있으면 배포가 멈춥니다 |
 
 `SSH_KNOWN_HOSTS` 값은 `ssh-keyscan -t ed25519 <SSH_HOST>`의 출력입니다. 넣기 전에 서버에서 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`로 본 지문과, 받은 줄을 `ssh-keygen -lf -`에 넣어 본 지문이 같은지 확인합니다. 서버의 개인 키(`.pub`이 없는 파일)는 어디에도 올리지 않습니다. 서버를 다시 만들어 호스트 키가 바뀌면 이 값도 바꿔야 합니다.
 
@@ -318,7 +318,7 @@ compose 프로젝트는 달라도 ai 컨테이너가 backend의 Docker 네트워
 | ---- | ---- | ---- |
 | `GROQ_API_KEY` | (비밀값) | Groq Whisper STT. `env_file`로 주입 |
 | `HF_TOKEN` | (비밀값) | pyannote 모델 다운로드. `pyannote/speaker-diarization-community-1` 약관에 동의한 계정의 토큰. `env_file`로 주입 |
-| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 게이트웨이 키. 없으면 이 둘만 503. `env_file`로 주입 |
+| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 키(기본 설정은 OpenAI 키). 없으면 이 둘만 503. `env_file`로 주입 |
 | `DIARIZATION_ENGINE` | `pyannote` | 이미지에 pyannote만 들어 있음 |
 | `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 음성 모델을 불러와 첫 요청이 기다리지 않게 함 |
 | `MEMORY_PRELOAD_MODELS` | `true` (권장) | 시작할 때 대화 기억 검색 모델(임베딩·재정렬)을 뒤에서 불러옴. `/health`는 기다리지 않음 |
