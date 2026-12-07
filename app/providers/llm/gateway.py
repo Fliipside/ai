@@ -1,4 +1,4 @@
-# [AI 모델] OpenAI 호환 LLM 호출 (기본 OpenAI gpt-6-luna, 대회 게이트웨이도 같은 방식)
+# [AI 모델] OpenAI 호환 LLM 호출 (기본 대회 게이트웨이의 gpt-6-luna, OpenAI 직접 연결도 같은 방식)
 # 지시문과 대화를 보내고, 정해진 모양(JSON)대로 검증된 결과를 받습니다. 토큰 사용량도 셉니다.
 
 import asyncio

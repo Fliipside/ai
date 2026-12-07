@@ -25,7 +25,7 @@ app/
 │   ├── speaker_embedding/   # pyannote.py, sherpa_onnx.py
 │   ├── text_embedding/      # sentence_transformers.py (bge-m3 등)
 │   ├── rerank/              # cross_encoder.py (bge-reranker-v2-m3)
-│   └── llm/                 # gateway.py (OpenAI 호환 LLM: 기본 OpenAI gpt-6-luna, 대회 게이트웨이도 가능)
+│   └── llm/                 # gateway.py (OpenAI 호환 LLM: 기본 대회 게이트웨이의 gpt-6-luna, OpenAI 직접 연결도 가능)
 ├── core/                # 환경 설정과 공통 오류
 └── utils/               # 오디오 변환 등 공통 도구
 scripts/                 # 벤치마크·평가 스크립트
@@ -171,7 +171,7 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | `scripts/memory_eval.py` | 더미 데이터로 추출 품질 평가, 고객사별 기억 JSON과 관계도 HTML 저장 |
 | `scripts/ask_eval.py` | 위 기억으로 정답 질문에 답하고 LLM이 채점 (질문 답변 품질 평가) |
 
-기본 모델은 OpenAI의 `gpt-6-luna`에 사고량 `medium`입니다(`LLM_MODEL`, `LLM_BASE_URL`, `LLM_REASONING_EFFORT`, 정보 추출만 따로 `LLM_EXTRACTION_REASONING_EFFORT`). 서버에서 대회 게이트웨이에 연결되지 않아 OpenAI에 직접 연결하며, 게이트웨이를 쓰려면 `LLM_BASE_URL=https://gateway.aitestbed.kr/v1`을 넣습니다. 비용은 `claude-sonnet-5-5`의 약 10분의 1(대화 1건 추출 약 2원)입니다. 같은 시나리오 40개에서 `claude-sonnet-5-5`와 비교하면 정보 찾기(83% 대 83%), 말한 사람(97% 대 98%), 약속 완료 여부(95% 대 92%)는 비슷하고, 이름이 안 나온 대화의 같은 고객 잇기(37% 대 56%)와 역할 맞히기(35% 대 60%)는 낮지만, 확실하지 않으면 "이름 모름"·"역할 미상"으로 두어 다른 사람을 잘못 합치는 일은 더 적습니다(15명 대 25명). `LLM_API_KEY`는 `.env`에만 넣고 커밋하지 않습니다.
+기본 모델은 대회 게이트웨이의 `gpt-6-luna`에 사고량 `medium`입니다(`LLM_MODEL`, `LLM_BASE_URL`, `LLM_REASONING_EFFORT`, 정보 추출만 따로 `LLM_EXTRACTION_REASONING_EFFORT`). OpenAI에 직접 연결하려면 `LLM_BASE_URL=https://api.openai.com/v1`과 OpenAI 키를 넣습니다. 비용은 `claude-sonnet-5-5`의 약 10분의 1(대화 1건 추출 약 2원)입니다. 같은 시나리오 40개에서 `claude-sonnet-5-5`와 비교하면 정보 찾기(83% 대 83%), 말한 사람(97% 대 98%), 약속 완료 여부(95% 대 92%)는 비슷하고, 이름이 안 나온 대화의 같은 고객 잇기(37% 대 56%)와 역할 맞히기(35% 대 60%)는 낮지만, 확실하지 않으면 "이름 모름"·"역할 미상"으로 두어 다른 사람을 잘못 합치는 일은 더 적습니다(15명 대 25명). `LLM_API_KEY`는 `.env`에만 넣고 커밋하지 않습니다.
 
 ```bash
 python -m pip install -e ".[llm]"
@@ -281,7 +281,7 @@ uvicorn app.main:app --reload
 | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Docker Hub 로그인 정보 (backend 저장소와 같은 값) |
 | `SSH_KNOWN_HOSTS` | 서버의 **공개** 호스트 키(`known_hosts` 형식 한 줄 이상). 배포는 이 키와 일치하는 서버에만 접속합니다 |
 | `ENV_FILE` | 서버의 `ai.env`가 될 내용. `GROQ_API_KEY=...`, `HF_TOKEN=...` 두 줄 |
-| `LLM_API_KEY` | LLM API 키(값만, 기본 설정은 OpenAI 키). 배포할 때 `ai.env` 끝에 `LLM_API_KEY=...` 줄로 붙고, `ENV_FILE`에 같은 줄이 있어도 이 값이 쓰입니다. 비어 있으면 배포가 멈춥니다 |
+| `LLM_API_KEY` | LLM API 키(값만, 기본 설정은 대회 게이트웨이 키). 배포할 때 `ai.env` 끝에 `LLM_API_KEY=...` 줄로 붙고, `ENV_FILE`에 같은 줄이 있어도 이 값이 쓰입니다. 비어 있으면 배포가 멈춥니다 |
 
 `SSH_KNOWN_HOSTS` 값은 `ssh-keyscan -t ed25519 <SSH_HOST>`의 출력입니다. 넣기 전에 서버에서 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`로 본 지문과, 받은 줄을 `ssh-keygen -lf -`에 넣어 본 지문이 같은지 확인합니다. 서버의 개인 키(`.pub`이 없는 파일)는 어디에도 올리지 않습니다. 서버를 다시 만들어 호스트 키가 바뀌면 이 값도 바꿔야 합니다.
 
@@ -318,7 +318,7 @@ compose 프로젝트는 달라도 ai 컨테이너가 backend의 Docker 네트워
 | ---- | ---- | ---- |
 | `GROQ_API_KEY` | (비밀값) | Groq Whisper STT. `env_file`로 주입 |
 | `HF_TOKEN` | (비밀값) | pyannote 모델 다운로드. `pyannote/speaker-diarization-community-1` 약관에 동의한 계정의 토큰. `env_file`로 주입 |
-| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 키(기본 설정은 OpenAI 키). 없으면 이 둘만 503. `env_file`로 주입 |
+| `LLM_API_KEY` | (비밀값) | 정보 추출·질문 답변(`/memory/extract`, `/memory/ask`)용 LLM 키(기본 설정은 대회 게이트웨이 키). 없으면 이 둘만 503. `env_file`로 주입 |
 | `DIARIZATION_ENGINE` | `pyannote` | 이미지에 pyannote만 들어 있음 |
 | `VOICE_PRELOAD_MODELS` | `true` (권장) | 시작할 때 음성 모델을 불러와 첫 요청이 기다리지 않게 함 |
 | `MEMORY_PRELOAD_MODELS` | `true` (권장) | 시작할 때 대화 기억 검색 모델(임베딩·재정렬)을 뒤에서 불러옴. `/health`는 기다리지 않음 |
