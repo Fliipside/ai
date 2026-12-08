@@ -18,6 +18,8 @@ app/
 │       ├── chunking.py      # 대화록을 검색 단위(청크)로 묶기
 │       ├── service.py       # 청크·임베딩, 질문 임베딩, 재정렬
 │       ├── extraction.py    # LLM으로 핵심 정보·사람 추출, 기억에 반영
+│       ├── answering.py     # 저장된 기억으로 질문에 답하기
+│       ├── prompt_files.py  # 지시문 파일의 $자리를 코드에서 채우기
 │       └── relations.py     # 남은 약속 조회, 관계도
 ├── providers/           # 교체할 수 있는 모델·외부 API (base.py = 인터페이스)
 │   ├── stt/                 # groq.py
@@ -164,6 +166,7 @@ python scripts/load_memory_fixtures.py --out data/memory/load_fixtures.sql
 | 파일 | 하는 일 |
 | ---- | ---- |
 | `app/features/memory/extraction.py`, `prompts/extraction_system.txt`, `prompts/linking_system.txt` | LLM 지시문(텍스트 파일), 대화별 추출(이번 주·다음 주 날짜표를 함께 줘 기한 계산), 사람 맞추기 전용 확인 호출, 사람 연결(이름 → 성+직함 → 문맥; 그 대화에 이름이 안 나오면 추정 연결로 표시), 기억 반영 |
+| `app/features/memory/prompt_files.py` | 지시문 파일 읽기. 코드가 정하는 말(응답 칸 이름·고르는 값, 짧은 id 모양, 기록에 붙는 제목·표시)은 지시문에 직접 쓰지 않고 `$이름` 자리로 두어 응답 형식과 코드에서 채웁니다. 채울 값이 없는 자리가 있으면 서버가 시작할 때 오류가 납니다 |
 | `app/features/memory/relations.py` | 남은 약속 조회, 관계도 노드·연결선, 관계 타임라인(대화별 사건·남은 약속), 볼 수 있는 대화만 남기기 |
 | `app/providers/llm/gateway.py` | OpenAI 호환 LLM(OpenAI, 대회 게이트웨이) 호출, 결과 형식 검사(JSON 앞뒤에 붙은 문장은 무시), 빈 응답·형식 오류·일시 오류 1회 재요청(질문 답변은 전체 240초, 정보 추출은 600초 안), 토큰 사용량 집계 |
 | `app/features/memory/service.py` (`ExtractionService`), `app/api/v1/memory.py` (`/extract`) | 정보 추출 API: 저장된 기억 + 새 대화 1건 → 새로 생기거나 바뀐 사람·정보 |

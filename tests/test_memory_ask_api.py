@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.memory import get_ask_service
 from app.core.errors import AppError
+from app.features.memory import answering
 from app.features.memory import service as memory_service
 from app.features.memory.service import AskService
 from app.main import create_app
@@ -86,6 +87,13 @@ def test_passages_are_shown_and_cited_by_their_own_ids() -> None:
 
     assert "[C2] 누리정밀 | 2026-09-14 미팅 | 미팅 14일\n[고객] 라인은 5개로 늘리기로 했어요." in llm.prompts[0]
     assert (data["passage_ids"], data["answerable"]) == (["chunk-42"], True)
+
+
+def test_instructions_name_the_short_ids_the_records_use() -> None:
+    # The id format is set once in answering.py and filled into the instruction files.
+    for instructions in (answering.ASK_PROMPT, answering.ASK_MORE_PROMPT):
+        assert f"{answering.FACT_ID}1, {answering.PASSAGE_ID}1 같은 id" in instructions
+        assert "$" not in instructions
 
 
 def test_answer_without_valid_evidence_is_not_answerable() -> None:

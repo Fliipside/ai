@@ -5,10 +5,10 @@
 import logging
 import re
 from datetime import date, timedelta
-from pathlib import Path
 
 from app.core.errors import AppError
 from app.features.memory.chunking import KIND_LABELS, ROLE_LABELS
+from app.features.memory.prompt_files import fill, load_prompt, schema_words
 from app.providers.llm.base import StructuredLLM
 from app.schemas.memory import (
     CompanyMemory,
@@ -22,11 +22,23 @@ from app.schemas.memory import (
 
 logger = logging.getLogger(__name__)
 
-PROMPTS = Path(__file__).parent / "prompts"
+# Words the prompts are written with. The instructions refer to them through placeholders filled
+# from here and from the reply schemas (see prompt_files), so changing one here changes both.
+SELLER = "me"  # our salesperson's speaker label
+CALENDAR = "날짜 참고"
+KNOWN_PEOPLE = "지금까지 알려진 고객 쪽 사람"
+OPEN_PROMISES = "아직 지켜지지 않은 약속"
+EARLIER_FACTS = "이전에 기록된 정보"
+
+EXTRACTION_WORDS = schema_words(ConversationExtraction) | {
+    "seller": SELLER, "calendar": CALENDAR, "known_people": KNOWN_PEOPLE,
+    "open_promises": OPEN_PROMISES, "earlier_facts": EARLIER_FACTS,
+}
+LINKING_WORDS = schema_words(PersonLinks) | {"seller": SELLER}
 
 # General rules only; no names or sentences from the evaluation scenarios.
-SYSTEM_PROMPT = (PROMPTS / "extraction_system.txt").read_text(encoding="utf-8").strip()
-LINKING_PROMPT = (PROMPTS / "linking_system.txt").read_text(encoding="utf-8").strip()
+SYSTEM_PROMPT = load_prompt("extraction_system.txt", EXTRACTION_WORDS)
+LINKING_PROMPT = load_prompt("linking_system.txt", LINKING_WORDS)
 
 
 def format_date(value: date) -> str:
@@ -44,11 +56,11 @@ def week_calendar(day: date) -> str:
         f"{name}: " + ", ".join(f"{(start + timedelta(n)).isoformat()}({WEEKDAYS[n]})" for n in range(7))
         for name, start in (("이번 주", monday), ("다음 주", monday + timedelta(days=7)))
     ]
-    return "날짜 참고 (대화 날짜 기준):\n" + "\n".join(weeks)
+    return f"{CALENDAR} (대화 날짜 기준):\n" + "\n".join(weeks)
 
 
 def speaker_label(role: str, speaker: str) -> str:
-    return "me" if role == "me" else speaker
+    return SELLER if role == "me" else speaker
 
 
 def person_label(person: Person) -> str:
@@ -107,9 +119,11 @@ def prompt_memory(memory: CompanyMemory) -> tuple[list[MemoryFact], list[MemoryF
 # Without a voiceprint match every speaker comes as A, B... with role "unknown", our salesperson
 # too. Told nothing, the model left most of their facts unattributed and twice listed them as a
 # customer. Only these conversations get the note, so the others' prompts stay as they were.
-NO_SELLER_NOTE = ("화자 역할이 모두 미확인이다(목소리 등록 전). 말한 내용으로 우리 쪽 영업 담당자를 판단해, 그 화자가 "
-                  "말한(약속은 약속한) 정보의 speaker는 me로 쓰고 people에는 넣지 않는다. 누구인지 확실하지 않으면 "
-                  "라벨을 그대로 쓴다.")
+NO_SELLER_NOTE = fill("화자 역할이 모두 미확인이다(목소리 등록 전). 말한 내용으로 우리 쪽 영업 담당자를 판단해, 그 화자가 "
+                      "말한(약속은 약속한) 정보의 $speaker는 $seller로 쓰고 $people에는 넣지 않는다. 누구인지 확실하지 않으면 "
+                      "라벨을 그대로 쓴다.", EXTRACTION_WORDS)
+NO_SELLER_LINK_NOTE = fill("화자 역할이 모두 미확인이다. 우리 쪽 영업 담당자로 보이는 화자는 $known_person_id를 null로 둔다.",
+                           LINKING_WORDS)
 
 
 def seller_unknown(conversation: Conversation) -> bool:
@@ -123,7 +137,7 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
         f"대화: {when} {KIND_LABELS.get(conversation.kind, conversation.kind)} \"{conversation.title}\"",
         week_calendar(conversation.occurred_at.date()),
         "",
-        "지금까지 알려진 고객 쪽 사람 (id 이름·직함, 역할, 나온 대화):",
+        f"{KNOWN_PEOPLE} (id 이름·직함, 역할, 나온 대화):",
     ]
     titles = {c.id: c.title for c in memory.conversations}
     lines += [
@@ -134,16 +148,16 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
 
     # Who said each earlier fact, so a speaker who goes on with it can be recognized without a name.
     def said(f: MemoryFact) -> str:
-        return "me" if f.said_by == "me" else ids.short.get(f.said_by or "", "고객")
+        return SELLER if f.said_by == "me" else ids.short.get(f.said_by or "", "고객")
 
     open_promises, current = prompt_memory(memory)
-    lines += ["", "아직 지켜지지 않은 약속 (id [할 사람] 말한 사람: 내용):"]
+    lines += ["", f"{OPEN_PROMISES} (id [할 사람] 말한 사람: 내용):"]
     lines += [
         f"- {ids.short[f.id]} [{f.owner}] {said(f)}: {f.content} (기한 {f.due_at or f.due_text or '없음'})"
         for f in open_promises
     ] or ["- 없음"]
 
-    lines += ["", "이전에 기록된 정보 (id [종류] 말한 사람: 내용):"]
+    lines += ["", f"{EARLIER_FACTS} (id [종류] 말한 사람: 내용):"]
     lines += [f"- {ids.short[f.id]} [{f.type}] {said(f)}: {f.content}" for f in current] or ["- 없음"]
 
     if seller_unknown(conversation):
@@ -175,7 +189,7 @@ def render_link_prompt(company: str, conversation: Conversation, memory: Company
     lines += ["", f"이번 대화: {when} {KIND_LABELS.get(conversation.kind, conversation.kind)} \"{conversation.title}\"",
               "(발화 id | 화자 라벨(역할): 내용)"]
     if seller_unknown(conversation):
-        lines.append("화자 역할이 모두 미확인이다. 우리 쪽 영업 담당자로 보이는 화자는 known_person_id를 null로 둔다.")
+        lines.append(NO_SELLER_LINK_NOTE)
     lines += [
         f"[{ids.short[u.id]}] {speaker_label(u.role, u.speaker)}({ROLE_LABELS[u.role]}): {u.text}"
         for u in conversation.utterances
@@ -411,7 +425,7 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
 
     person_of_speaker: dict[str, str] = {}
     for extracted in extraction.people:
-        if extracted.speaker not in speakers or extracted.speaker == "me" or extracted.speaker in person_of_speaker:
+        if extracted.speaker not in speakers or extracted.speaker == SELLER or extracted.speaker in person_of_speaker:
             continue
         person, inferred = find_person(memory, conversation, extracted, set(person_of_speaker.values()))
         if person is None:
@@ -438,7 +452,7 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
         sources = [i for i in extracted.source_utterance_ids if i in utterance_ids]
         if not sources:
             continue
-        said_by = "me" if extracted.speaker == "me" else person_of_speaker.get(extracted.speaker)
+        said_by = "me" if extracted.speaker == SELLER else person_of_speaker.get(extracted.speaker)
         fact = MemoryFact(
             id=unused_id(memory, f"{conversation.id}-F", n, width=2),
             conversation_id=conversation.id,
@@ -448,7 +462,7 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
             source_utterance_ids=sources,
         )
         if extracted.type == "promise":
-            fact.owner = extracted.owner or ("me" if extracted.speaker == "me" else "customer")
+            fact.owner = extracted.owner or ("me" if extracted.speaker == SELLER else "customer")
             fact.due_text = extracted.due_text
             fact.due_at = valid_date(extracted.due_date)
             fact.status = "open"
