@@ -1,4 +1,4 @@
-# [AI 모델] 대회 지원 LLM 게이트웨이 (OpenAI 호환, 기본 claude-sonnet-5-5 + 사고 low)
+# [AI 모델] OpenAI 호환 LLM 호출 (기본 대회 게이트웨이의 gpt-6-luna, OpenAI 직접 연결도 같은 방식)
 # 지시문과 대화를 보내고, 정해진 모양(JSON)대로 검증된 결과를 받습니다. 토큰 사용량도 셉니다.
 
 import asyncio
@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -28,6 +28,75 @@ def short_errors(exc: ValidationError) -> str:
     """Where and why the reply did not fit, without its values: they hold customer names and facts."""
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or '(전체)'}: {e['msg']}"
                      for e in exc.errors(include_url=False, include_input=False))[:1000]
+
+
+def parse_reply(text: str, schema: type[T]) -> T:
+    """The JSON object in the reply. Some models (gpt-6-luna) write a sentence before or after it;
+    that object is used instead of asking again. Items that do not fit are mended or left out
+    (see fitted())."""
+    cleaned = FENCE.sub("", text.strip())
+    try:
+        return schema.model_validate_json(cleaned)
+    except ValidationError as exc:
+        error = exc
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    try:
+        data = json.loads(cleaned[start:end + 1]) if start >= 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise error  # cut off or not JSON: asked again
+    return fitted(data, schema)
+
+
+def fitted(data: dict, schema: type[T]) -> T:
+    """The reply with its list items that do not fit mended or left out. One bad item among many
+    (an unknown type, a missing key) failed a whole meeting's extraction, and asked to fix it,
+    gpt-6-luna sent back only that item. A key missing from an item reads as null; an item that
+    still does not fit is left out, unless half of its list does not fit (then it is asked again)."""
+    try:
+        return schema.model_validate(data)
+    except ValidationError as exc:
+        error = exc
+
+    def item_of(e: dict) -> tuple[str, int] | None:
+        loc = e["loc"]
+        if len(loc) >= 2 and isinstance(data.get(loc[0]), list) and isinstance(loc[1], int):
+            return loc[0], loc[1]
+        return None
+
+    missing = [e for e in error.errors()
+               if e["type"] == "missing" and len(e["loc"]) == 3 and item_of(e)
+               and isinstance(data[e["loc"][0]][e["loc"][1]], dict)]
+    for e in missing:
+        key, n, field = e["loc"]
+        data[key][n][field] = None
+    if missing:
+        try:
+            return schema.model_validate(data)
+        except ValidationError as exc:
+            error = exc
+    bad: dict[str, set[int]] = defaultdict(set)
+    for e in error.errors():
+        if (where := item_of(e)) is None:
+            raise error  # not inside a list item
+        bad[where[0]].add(where[1])
+    if any(2 * len(n) > len(data[key]) for key, n in bad.items()):
+        raise error
+    result = schema.model_validate({**data, **{key: [item for i, item in enumerate(data[key]) if i not in n]
+                                               for key, n in bad.items()}})
+    logger.warning("Left out %s reply items that did not fit %s: %s",
+                   sum(map(len, bad.values())), schema.__name__, short_errors(error))
+    return result
+
+
+# Error messages quote part of the key ("sk-proj-****abcd", "Received=sk-1****") and the account
+# ("organization org-..."); those parts are kept out of the logs.
+SECRET_LIKE = re.compile(r"\S*\*{3,}\S*|\bsk-\S+|\borg-\S+")
+
+
+def scrubbed(exc: Exception) -> str:
+    return SECRET_LIKE.sub("<숨김>", str(exc))
 
 
 class TransientLLMError(Exception):
@@ -104,7 +173,7 @@ class GatewayLLM:
                 self.usage["retries"] += 1
                 continue
             try:
-                return schema.model_validate_json(FENCE.sub("", text.strip()))
+                return parse_reply(text, schema)
             except ValidationError as exc:
                 error = short_errors(exc)
                 logger.warning("LLM reply did not match %s: %s", schema.__name__, error)
@@ -148,7 +217,8 @@ class GatewayLLM:
                 return await asyncio.wait_for(client.chat.completions.create(
                     model=self.model,
                     messages=messages,
-                    max_tokens=self.max_tokens,
+                    # OpenAI's reasoning models (gpt-6-luna) refuse max_tokens; the contest gateway takes both.
+                    max_completion_tokens=self.max_tokens,
                     timeout=timeout,
                     **extra,
                 ), timeout)
@@ -159,10 +229,10 @@ class GatewayLLM:
             response = asyncio.run(call())
         except (TimeoutError, APIConnectionError, RateLimitError, InternalServerError) as exc:
             # APIConnectionError includes timeouts.
-            logger.warning("LLM gateway error, may retry: %s %s", type(exc).__name__, exc)
+            logger.warning("LLM gateway error, may retry: %s %s", type(exc).__name__, scrubbed(exc))
             raise TransientLLMError(type(exc).__name__) from exc
         except APIError as exc:
-            logger.error("LLM gateway error: %s", exc)
+            logger.error("LLM gateway error: %s", scrubbed(exc))
             raise AppError(status_code=502, code="LLM_UNAVAILABLE",
                            message="LLM 게이트웨이 호출에 실패했습니다.") from exc
         self._count(response.usage)

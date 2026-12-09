@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.core.errors import AppError
+from app.features.voice.voice_quality import nonoverlapping_spans
 from app.schemas.voice import Diarization, SpeakerTurn
 from app.utils.audio import SAMPLE_RATE, read_wav_samples
 
@@ -30,13 +31,19 @@ class PyannoteDiarizer:
         self.segmentation_step = segmentation_step
 
     def diarize(self, audio: Path, num_speakers: int | None = None) -> Diarization:
+        return self._run(audio, num_speakers=num_speakers)
+
+    def refine(self, audio: Path, min_speakers: int) -> Diarization:
+        """One retry when independent voice samples show several stable voices."""
+        return self._run(audio, min_speakers=min_speakers)
+
+    def _run(self, audio: Path, num_speakers: int | None = None, min_speakers: int | None = None):
         pipeline = load_pipeline(self.model, self.hf_token, self.segmentation_step)
         waveform = load_waveform(audio)
         with inference_lock:
-            output = pipeline(
-                {"waveform": waveform, "sample_rate": SAMPLE_RATE},
-                num_speakers=num_speakers,
-            )
+            hints = {"min_speakers": min_speakers} if min_speakers is not None else {}
+            output = pipeline({"waveform": waveform, "sample_rate": SAMPLE_RATE},
+                              num_speakers=num_speakers, **hints)
 
         # Exclusive diarization has one speaker at a time, which suits matching STT segments.
         turns = [
@@ -49,6 +56,10 @@ class PyannoteDiarizer:
             turns=turns,
             embeddings=speaker_embeddings(output),
             embedding_engine=embedder_name(self.model),
+            voice_spans=nonoverlapping_spans([
+                SpeakerTurn(start=segment.start, end=segment.end, speaker=label)
+                for segment, _, label in output.speaker_diarization.itertracks(yield_label=True)
+            ]),
         )
 
 

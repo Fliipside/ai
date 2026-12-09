@@ -466,10 +466,8 @@ def main() -> None:
     parser.add_argument("--gold", action="store_true", help="build memory from gold facts instead of the LLM")
     parser.add_argument("--model", help="gateway model id (default: LLM_MODEL)")
     parser.add_argument("--effort", choices=["low", "medium", "high"],
-                        help="reasoning effort sent to the gateway (default: LLM_REASONING_EFFORT)")
+                        help="reasoning effort sent to the gateway (default: LLM_EXTRACTION_REASONING_EFFORT)")
     parser.add_argument("--out", type=Path, default=ROOT / "data" / "memory")
-    parser.add_argument("--no-relink", dest="relink", action="store_false",
-                        help="skip the second call that only matches speakers to known people (the API makes it)")
     args = parser.parse_args()
 
     paths = args.fixtures or sorted(FIXTURES.glob("*.json"))
@@ -478,7 +476,7 @@ def main() -> None:
     if not args.gold:
         settings = get_settings()
         model = args.model or settings.llm_model
-        effort = args.effort or settings.llm_reasoning_effort
+        effort = args.effort or settings.llm_extraction_reasoning_effort or settings.llm_reasoning_effort
         gateway = GatewayLLM(settings.llm_api_key.get_secret_value(), model, settings.llm_base_url, effort,
                              **EXTRACTION_LIMITS)
         llm = CachedLLM(gateway, args.out / "extractions" / gateway.name.split(":", 1)[1].replace(":", "-"))
@@ -494,7 +492,7 @@ def main() -> None:
         if args.gold:
             memory, matched = gold_memory(scenario), None
         else:
-            memory = MemoryBuilder(llm, relink=args.relink).build(scenario["company"]["name"], conversations(scenario))
+            memory = MemoryBuilder(llm).build(scenario["company"]["name"], conversations(scenario))
             score = score_extraction(scenario, memory)
             matched = score.pop("matched_pairs")
             group["by_type"] += score.pop("by_type")
