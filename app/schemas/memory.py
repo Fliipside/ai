@@ -7,7 +7,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from app.schemas.voice import Utterance
+from app.schemas.voice import Utterance, Voiceprint
 
 InteractionKind = Literal["meeting", "call"]
 QueryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
@@ -122,12 +122,17 @@ class ConversationRef(BaseModel):
 
 class Conversation(ConversationRef):
     utterances: list[StoredUtterance] = Field(min_length=1, max_length=5000)
+    # Copy speakers[].voiceprint from /voice/analyze, keyed by speaker label.
+    voices: dict[str, Voiceprint | None] = Field(default_factory=dict, max_length=100)
 
     @model_validator(mode="after")
     def utterance_ids_are_unique(self) -> Self:
         # Facts point back to utterances by id, so an id must name one utterance.
         if len({u.id for u in self.utterances}) != len(self.utterances):
             raise ValueError("utterance ids must be unique within a conversation")
+        speakers = {u.speaker for u in self.utterances}
+        if self.voices.keys() - speakers - {"me"}:
+            raise ValueError("voice labels must occur in the conversation")
         return self
 
 
@@ -135,11 +140,21 @@ class Conversation(ConversationRef):
 # so the structured output schema stays strict.
 class ExtractedPerson(BaseModel):
     speaker: str  # label in this conversation, e.g. "A" or "SPEAKER_01"
-    known_person_id: str | None  # an already known person this speaker is, judged from context
+    known_person_id: str | None  # compatibility field; the model must return null (code matches people)
     name: str | None  # full name, only when said
     surname: str | None  # family name alone, e.g. "박" from "박 대리님"
     title: str | None
     role_in_deal: DealRole
+    # Evidence for this speaker's own identity/role, not people mentioned in their speech.
+    source_utterance_ids: list[str] = Field(default_factory=list)
+
+
+class ExtractedApprover(BaseModel):
+    # An explicitly stated final approver, possibly absent from this conversation.
+    speaker: str | None  # current speaker label only if the referent is unambiguous
+    name: str | None
+    surname: str | None
+    title: str | None
 
 
 class ExtractedFact(BaseModel):
@@ -151,24 +166,22 @@ class ExtractedFact(BaseModel):
     due_text: str | None  # promise only: the deadline as said
     due_date: str | None  # promise only: YYYY-MM-DD resolved from the conversation date
     supersedes_fact_id: str | None  # an earlier fact this one changes
+    approver: ExtractedApprover | None = None  # decision only; explicit final approval
+    status: Literal["open", "done"] | None = None  # promise: pending work versus reported completion
+
+
+class PromiseUpdate(BaseModel):
+    fact_id: str
+    status: Literal["open", "done"]
+    source_utterance_ids: list[str]
 
 
 class ConversationExtraction(BaseModel):
+    # Review every old task explicitly before emitting new work.
+    promise_updates: list[PromiseUpdate] = Field(default_factory=list)
+    resolved_promise_ids: list[str]  # earlier open promises fulfilled in this conversation
     people: list[ExtractedPerson]
     facts: list[ExtractedFact]
-    resolved_promise_ids: list[str]  # earlier open promises fulfilled in this conversation
-
-
-# What the LLM returns when it only matches this conversation's customer speakers to known people.
-class PersonLink(BaseModel):
-    speaker: str
-    reason: str  # one short sentence, written before the decision
-    known_person_id: str | None  # null: not someone met before, or not sure
-    evidence_utterance_ids: list[str]  # utterances that show who the speaker is
-
-
-class PersonLinks(BaseModel):
-    links: list[PersonLink]
 
 
 class Person(BaseModel):
@@ -181,6 +194,10 @@ class Person(BaseModel):
     appearances: list[tuple[str, str]]
     # conversations where this person was recognized from context rather than by name
     inferred_in: list[str] = []
+    voiceprint: Voiceprint | None = None
+    anonymous_label: str | None = None  # stable display while name is unknown
+    mentioned_in: list[str] = Field(default_factory=list)  # mentions are not attendance
+    identity_sources: list[tuple[str, str]] = Field(default_factory=list)  # (conversation, utterance)
 
 
 class MemoryFact(BaseModel):
@@ -197,6 +214,7 @@ class MemoryFact(BaseModel):
     resolved_in: str | None = None
     supersedes: str | None = None
     superseded_by: str | None = None
+    approver_id: str | None = None  # linked final approver, supported by this fact's sources
 
 
 class CompanyMemory(BaseModel):
@@ -304,7 +322,7 @@ class RelationRequest(BaseModel):
 
 
 GraphNodeType = Literal["company", "me", "person", "conversation", "fact"]
-GraphEdgeType = Literal["sells_to", "member_of", "attended", "mentioned_in", "said", "todo", "changed", "resolved_in"]
+GraphEdgeType = Literal["sells_to", "member_of", "attended", "mentioned_in", "said", "todo", "changed", "resolved_in", "approval_by"]
 
 
 class GraphNode(BaseModel):
@@ -331,6 +349,7 @@ class GraphEdge(BaseModel):
     type: GraphEdgeType
     label: str
     dashes: bool = False
+    evidence_fact_id: str | None = None  # approval edge's supporting fact
 
 
 class RelationGraph(BaseModel):

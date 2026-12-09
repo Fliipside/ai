@@ -317,7 +317,7 @@ def test_extraction_gets_longer_limits_than_ask() -> None:
     assert (extraction.call_timeout, extraction.total_timeout, extraction.max_tokens) == (420, 600, 32000)
 
 
-def test_extraction_can_think_more_than_ask() -> None:
+def test_extraction_defaults_to_low_and_can_be_configured() -> None:
     from app.core.config import Settings
     from app.providers.llm import create_llm
 
@@ -326,7 +326,7 @@ def test_extraction_can_think_more_than_ask() -> None:
 
     assert create_llm(same, extraction=True).reasoning_effort == "low"
     default = Settings(llm_api_key="test")
-    assert (create_llm(default).reasoning_effort, create_llm(default, extraction=True).reasoning_effort) == ("medium", "medium")
+    assert (create_llm(default).reasoning_effort, create_llm(default, extraction=True).reasoning_effort) == ("medium", "low")
     assert (create_llm(split).reasoning_effort, create_llm(split, extraction=True).reasoning_effort) == ("low", "medium")
 
 

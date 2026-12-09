@@ -161,7 +161,7 @@ def test_overdue_promise_is_marked() -> None:
 
     nodes = {n["id"]: n for n in build_graph(memory, as_of="2026-11-01")["nodes"]}
     assert nodes["I1-F01"]["group"] == "overdue"
-    assert ConversationExtraction.model_json_schema()["required"] == ["people", "facts", "resolved_promise_ids"]
+    assert set(ConversationExtraction.model_json_schema()["required"]) == {"facts", "people", "resolved_promise_ids"}
 
 
 def person(speaker: str, **fields) -> dict:
@@ -188,14 +188,14 @@ def extract(people_per_conversation: list[list[dict]], second: Conversation = SE
     return MemoryBuilder(Scripted()).build("누리정밀", [FIRST, second][:len(people_per_conversation)])
 
 
-def test_context_link_is_marked_as_inferred() -> None:
+def test_context_only_id_does_not_link_people() -> None:
     memory = extract([
         [person("SPEAKER_01", name="박지훈", title="팀장", role_in_deal="influencer")],
         [person("SPEAKER_02", known_person_id="P1", title="팀장")],
     ])
 
-    [p] = memory.people
-    assert (p.name, p.inferred_in) == ("박지훈", ["I2"])
+    assert len(memory.people) == 2
+    assert all(not p.inferred_in for p in memory.people)
 
 
 def test_partial_names_stay_separate_people_and_label_what_is_known() -> None:
@@ -206,7 +206,7 @@ def test_partial_names_stay_separate_people_and_label_what_is_known() -> None:
         [person("SPEAKER_02", surname="최", title="팀장")],
     ])
 
-    assert [person_label(p) for p in memory.people] == ["과장(이름 미상)", "최 팀장"]
+    assert [person_label(p) for p in memory.people] == ["담당자 1 (이름 미상) · 과장", "최 팀장"]
 
 
 def test_context_link_needs_identifying_details_without_conflict() -> None:
@@ -253,31 +253,30 @@ def said(speaker: str, source: str) -> dict:
             "owner": None, "due_text": None, "due_date": None, "supersedes_fact_id": None}
 
 
-def test_unnamed_person_is_linked_by_what_they_said_before() -> None:
+def test_unnamed_person_is_not_linked_by_what_they_said_before() -> None:
     memory = build_with([
         {"people": [person("SPEAKER_01")], "facts": [said("SPEAKER_01", "U2")], "resolved_promise_ids": []},
         {"people": [person("SPEAKER_02", known_person_id="P1")], "facts": [],
          "resolved_promise_ids": []},
     ])
 
-    [p] = memory.people
-    assert (p.appearances, p.inferred_in) == ([("I1", "SPEAKER_01"), ("I2", "SPEAKER_02")], ["I2"])
+    assert [p.appearances for p in memory.people] == [[("I1", "SPEAKER_01")], [("I2", "SPEAKER_02")]]
 
 
-def test_duty_description_does_not_rule_out_a_title() -> None:
+def test_duty_description_alone_does_not_link_people() -> None:
     memory = build_with([
         {"people": [person("SPEAKER_01", title="도입 실무 담당")], "facts": [], "resolved_promise_ids": []},
         {"people": [person("SPEAKER_02", surname="정", title="팀장", known_person_id="P1")], "facts": [], "resolved_promise_ids": []},
     ])
 
-    [p] = memory.people
-    assert (p.surname, p.title, len(p.appearances)) == ("정", "팀장", 2)
+    assert len(memory.people) == 2
+    assert memory.people[1].title == "팀장"
 
 
 def test_duty_description_does_not_replace_a_title() -> None:
     memory = build_with([
-        {"people": [person("SPEAKER_01", title="대리")], "facts": [], "resolved_promise_ids": []},
-        {"people": [person("SPEAKER_02", title="생산관리 실무 담당", known_person_id="P1")], "facts": [],
+        {"people": [person("SPEAKER_01", name="박지훈", title="대리")], "facts": [], "resolved_promise_ids": []},
+        {"people": [person("SPEAKER_02", name="박지훈", title="생산관리 실무 담당", known_person_id="P1")], "facts": [],
          "resolved_promise_ids": []},
     ])
 
@@ -296,15 +295,16 @@ def test_new_research_title_replaces_the_old_one() -> None:
     assert (p.title, len(p.appearances)) == ("책임연구원", 2)
 
 
-def test_name_not_said_in_the_conversation_links_as_inferred() -> None:
+def test_name_copied_from_memory_does_not_link() -> None:
     # Models copy a known name onto a speaker they only guess is that person.
     memory = extract([
         [person("SPEAKER_01", name="박지훈", title="대리")],
         [person("SPEAKER_02", name="박지훈", title="대리")],
     ], second=UNNAMED)
 
-    [p] = memory.people
-    assert (len(p.appearances), p.inferred_in) == (2, ["I2"])
+    assert len(memory.people) == 2
+    assert memory.people[1].name is None
+    assert all(not p.inferred_in for p in memory.people)
 
 
 def test_name_said_in_the_conversation_links_for_sure() -> None:
@@ -330,17 +330,17 @@ def test_speaker_label_copied_with_its_role_still_counts() -> None:
     assert [f.said_by for f in memory.facts] == [p.id, "me"]
 
 
-def test_surname_not_said_with_a_title_links_as_inferred() -> None:
+def test_unstated_surname_does_not_link() -> None:
     memory = extract([
         [person("SPEAKER_01", name="박지훈", title="대리")],
         [person("SPEAKER_02", surname="박", title="대리")],
     ], second=UNNAMED)
 
-    [p] = memory.people
-    assert p.inferred_in == ["I2"]
+    assert len(memory.people) == 2
+    assert all(not p.inferred_in for p in memory.people)
 
 
-def test_known_person_id_picks_between_people_with_the_same_surname_and_title() -> None:
+def test_model_id_does_not_disambiguate_same_surname_and_title() -> None:
     first = conversation("I1", 7, [
         ("SPEAKER_00", "me", "두 분 다 와 주셨네요."),
         ("SPEAKER_01", "customer", "생산관리팀 박지훈 대리입니다."),
@@ -366,132 +366,9 @@ def test_known_person_id_picks_between_people_with_the_same_surname_and_title() 
     memory = MemoryBuilder(Scripted()).build("누리정밀", [first, later])
 
     assert {p.name: [c for c, _ in p.appearances] for p in memory.people} == {
-        "박지훈": ["I1"], "박민수": ["I1", "I2"]}
-    # "박 대리" is said, so the link is not just a guess.
+        "박지훈": ["I1"], "박민수": ["I1"], None: ["I2"]}
+    # A surname shared by two known people is insufficient.
     assert memory.people[1].inferred_in == []
-
-
-# Two people met in the first meeting; in the second nobody is named.
-MET_TWO = conversation("I1", 7, [
-    ("SPEAKER_00", "me", "두 분 다 와 주셨네요."),
-    ("SPEAKER_01", "customer", "생산관리팀 박지훈 대리입니다. 3개 라인에 쓰려고요."),
-    ("SPEAKER_02", "customer", "구매팀 김서연 과장입니다. 견적은 제가 봅니다."),
-])
-NOBODY_NAMED = conversation("I2", 14, [
-    ("SPEAKER_00", "me", "견적 보셨어요?"),
-    ("SPEAKER_01", "customer", "네, 구매 쪽에서 검토했어요."),
-    ("SPEAKER_02", "customer", "라인은 3개에서 5개로 늘리기로 했어요."),
-])
-
-
-def matched(links: list[dict] | Exception, second: list[dict] | None = None,
-            later: Conversation = NOBODY_NAMED) -> CompanyMemory:
-    """The second meeting where the extraction pairs speakers by order (wrongly), then the matching call."""
-    from app.schemas.memory import PersonLinks
-
-    replies = [
-        {"people": [person("SPEAKER_01", name="박지훈", title="대리"), person("SPEAKER_02", name="김서연", title="과장")],
-         "facts": [], "resolved_promise_ids": []},
-        {"people": second or [person("SPEAKER_01", name="박지훈", known_person_id="P1"),
-                              person("SPEAKER_02", name="김서연", known_person_id="P2")],
-         "facts": [], "resolved_promise_ids": []},
-    ]
-
-    class Scripted:
-        name = "scripted"
-
-        def generate(self, system, prompt, schema):
-            if schema is PersonLinks:
-                if isinstance(links, Exception):
-                    raise links
-                return PersonLinks(links=links)
-            return schema.model_validate(replies.pop(0))
-
-    return MemoryBuilder(Scripted(), relink=True).build("누리정밀", [MET_TWO, later])
-
-
-def link(speaker: str, known: str | None, evidence: list[str]) -> dict:
-    return {"speaker": speaker, "reason": "", "known_person_id": known, "evidence_utterance_ids": evidence}
-
-
-def spoke_as(memory: CompanyMemory) -> dict[str, list]:
-    return {p.name or p.title: [s for c, s in p.appearances if c == "I2"] for p in memory.people}
-
-
-def test_matching_call_overrides_names_paired_by_speaking_order() -> None:
-    memory = matched([link("SPEAKER_01", "P2", ["U2"]), link("SPEAKER_02", "P1", ["U3"])])
-
-    assert spoke_as(memory) == {"박지훈": ["SPEAKER_02"], "김서연": ["SPEAKER_01"]}
-    assert all(p.inferred_in == ["I2"] for p in memory.people)
-
-
-def test_title_that_disagrees_with_the_pick_keeps_the_speaker_apart() -> None:
-    # Nobody says a title here; the extraction's guess may be right or copied from a wrong guess.
-    # Either way it disagrees with the person picked, and leaving a speaker unlinked is better
-    # than merging two people.
-    memory = matched([link("SPEAKER_01", "P2", ["U2"]), link("SPEAKER_02", "P1", ["U3"])], second=[
-        person("SPEAKER_01", name="박지훈", title="대리", known_person_id="P1"),
-        person("SPEAKER_02", name="김서연", title="과장", known_person_id="P2"),
-    ])
-
-    assert spoke_as(memory) == {"박지훈": [], "김서연": [], "대리": ["SPEAKER_01"], "과장": ["SPEAKER_02"]}
-
-
-def test_name_the_speaker_says_about_someone_else_does_not_keep_the_guess() -> None:
-    later = conversation("I2", 14, [
-        ("SPEAKER_00", "me", "견적 보셨어요?"),
-        ("SPEAKER_01", "customer", "네, 김서연 과장님께 전달했습니다."),
-    ])
-
-    memory = matched([link("SPEAKER_01", "P1", ["U1"])], later=later,
-                     second=[person("SPEAKER_01", name="김서연", known_person_id="P2")])
-
-    assert spoke_as(memory) == {"박지훈": ["SPEAKER_01"], "김서연": []}
-
-
-def test_name_others_call_the_speaker_by_keeps_the_guess() -> None:
-    later = conversation("I2", 14, [
-        ("SPEAKER_00", "me", "김서연 과장님, 견적 보셨어요?"),
-        ("SPEAKER_01", "customer", "네, 봤습니다."),
-    ])
-
-    memory = matched([link("SPEAKER_01", "P1", ["U1"])], later=later,
-                     second=[person("SPEAKER_01", name="김서연", title="과장", known_person_id="P2")])
-
-    assert spoke_as(memory) == {"박지훈": [], "김서연": ["SPEAKER_01"]}
-
-
-def test_unsure_or_unsupported_match_leaves_a_guessed_speaker_apart() -> None:
-    # Nobody is named in the second meeting, so the extraction's links are guesses; unconfirmed,
-    # they are dropped with the names copied from them: a wrong name is worse than none.
-    unsure = matched([link("SPEAKER_01", None, []), link("SPEAKER_02", None, [])])
-    # An id without evidence from this conversation counts as unsure.
-    no_evidence = matched([link("SPEAKER_01", "P2", []), link("SPEAKER_02", "P1", ["U99"])])
-
-    for memory in (unsure, no_evidence):
-        named = {p.name: [s for c, s in p.appearances if c == "I2"] for p in memory.people if p.name}
-        assert named == {"박지훈": [], "김서연": []}
-        assert sorted(s for p in memory.people if not p.name for _, s in p.appearances) == ["SPEAKER_01", "SPEAKER_02"]
-
-
-def test_unsure_match_keeps_a_name_said_in_the_conversation() -> None:
-    later = conversation("I2", 14, [
-        ("SPEAKER_00", "me", "박지훈 대리님, 견적 보셨어요?"),
-        ("SPEAKER_01", "customer", "네, 봤습니다."),
-    ])
-
-    memory = matched([link("SPEAKER_01", None, [])], later=later,
-                     second=[person("SPEAKER_01", name="박지훈", known_person_id="P1")])
-
-    assert spoke_as(memory) == {"박지훈": ["SPEAKER_01"], "김서연": []}
-
-
-def test_failed_matching_call_keeps_the_extraction() -> None:
-    from app.core.errors import AppError
-
-    memory = matched(AppError(status_code=502, code="LLM_UNAVAILABLE", message="실패"))
-
-    assert spoke_as(memory) == {"박지훈": ["SPEAKER_01"], "김서연": ["SPEAKER_02"]}
 
 
 def test_time_without_offset_is_read_as_korean_time() -> None:

@@ -2,43 +2,43 @@
 # 대화를 날짜순으로 하나씩 LLM에 보내 요구사항·가격 반응·약속·구매 시기·구매 신호·결정을 뽑고,
 # 사람(화자) 연결, 바뀐 정보(supersedes), 지켜진 약속(resolved)을 이전 기억에 반영합니다.
 
-import logging
 import re
+import logging
 from datetime import date, timedelta
 
 from app.core.errors import AppError
+from app.features.memory.review import review_memory
 from app.features.memory.chunking import KIND_LABELS, ROLE_LABELS
+from app.features.memory.due_dates import deadline
 from app.features.memory.prompt_files import fill, load_prompt, schema_words
+from app.features.memory.voice_matching import match_by_voice, remember_voice
 from app.providers.llm.base import StructuredLLM
 from app.schemas.memory import (
     CompanyMemory,
     Conversation,
     ConversationExtraction,
     ExtractedPerson,
+    ExtractedApprover,
     MemoryFact,
     Person,
-    PersonLinks,
 )
-
-logger = logging.getLogger(__name__)
 
 # Words the prompts are written with. The instructions refer to them through placeholders filled
 # from here and from the reply schemas (see prompt_files), so changing one here changes both.
 SELLER = "me"  # our salesperson's speaker label
 CALENDAR = "날짜 참고"
 KNOWN_PEOPLE = "지금까지 알려진 고객 쪽 사람"
+VOICE_MATCHES = "목소리로 확인한 사람"
 OPEN_PROMISES = "아직 지켜지지 않은 약속"
 EARLIER_FACTS = "이전에 기록된 정보"
 
 EXTRACTION_WORDS = schema_words(ConversationExtraction) | {
     "seller": SELLER, "calendar": CALENDAR, "known_people": KNOWN_PEOPLE,
-    "open_promises": OPEN_PROMISES, "earlier_facts": EARLIER_FACTS,
+    "open_promises": OPEN_PROMISES, "earlier_facts": EARLIER_FACTS, "voice_matches": VOICE_MATCHES,
 }
-LINKING_WORDS = schema_words(PersonLinks) | {"seller": SELLER}
 
 # General rules only; no names or sentences from the evaluation scenarios.
 SYSTEM_PROMPT = load_prompt("extraction_system.txt", EXTRACTION_WORDS)
-LINKING_PROMPT = load_prompt("linking_system.txt", LINKING_WORDS)
 
 
 def format_date(value: date) -> str:
@@ -68,6 +68,8 @@ def person_label(person: Person) -> str:
         return f"{person.name} {person.title or ''}".strip()
     if person.surname and person.title:
         return f"{person.surname} {person.title}"
+    if person.anonymous_label:
+        return f"{person.anonymous_label} · {person.title}" if person.title else person.anonymous_label
     return f"{person.title or '고객'}(이름 미상)"
 
 
@@ -95,7 +97,8 @@ class PromptIds:
     def restore_extraction(self, extraction: ConversationExtraction) -> ConversationExtraction:
         return extraction.model_copy(update={
             "people": [
-                p.model_copy(update={"known_person_id": self.restore(p.known_person_id)})
+                p.model_copy(update={"known_person_id": self.restore(p.known_person_id),
+                                     "source_utterance_ids": [self.restore(i) for i in p.source_utterance_ids]})
                 for p in extraction.people
             ],
             "facts": [
@@ -106,6 +109,10 @@ class PromptIds:
                 for f in extraction.facts
             ],
             "resolved_promise_ids": [self.restore(i) for i in extraction.resolved_promise_ids],
+            "promise_updates": [update.model_copy(update={
+                "fact_id": self.restore(update.fact_id),
+                "source_utterance_ids": [self.restore(i) for i in update.source_utterance_ids],
+            }) for update in extraction.promise_updates],
         })
 
 
@@ -122,8 +129,6 @@ def prompt_memory(memory: CompanyMemory) -> tuple[list[MemoryFact], list[MemoryF
 NO_SELLER_NOTE = fill("화자 역할이 모두 미확인이다(목소리 등록 전). 말한 내용으로 우리 쪽 영업 담당자를 판단해, 그 화자가 "
                       "말한(약속은 약속한) 정보의 $speaker는 $seller로 쓰고 $people에는 넣지 않는다. 누구인지 확실하지 않으면 "
                       "라벨을 그대로 쓴다.", EXTRACTION_WORDS)
-NO_SELLER_LINK_NOTE = fill("화자 역할이 모두 미확인이다. 우리 쪽 영업 담당자로 보이는 화자는 $known_person_id를 null로 둔다.",
-                           LINKING_WORDS)
 
 
 def seller_unknown(conversation: Conversation) -> bool:
@@ -142,11 +147,16 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
     titles = {c.id: c.title for c in memory.conversations}
     lines += [
         f"- {ids.short[p.id]} {person_label(p)}, {p.role_in_deal}, "
-        + ", ".join(titles.get(c, c) for c in dict.fromkeys(c for c, _ in p.appearances))
+        + ", ".join(titles.get(c, c) for c in dict.fromkeys(
+            [c for c, _ in p.appearances] + p.mentioned_in))
         for p in memory.people
     ] or ["- 없음"]
 
-    # Who said each earlier fact, so a speaker who goes on with it can be recognized without a name.
+    matches = match_by_voice(memory, conversation)
+    lines += ["", f"{VOICE_MATCHES} (화자 라벨: 이전 사람 id):"]
+    lines += [f"- {speaker}: {ids.short[p.id]}" for speaker, p in matches.items()] or ["- 없음"]
+
+    # Earlier facts retain the person ids, so changes and fulfilled promises can be linked.
     def said(f: MemoryFact) -> str:
         return SELLER if f.said_by == "me" else ids.short.get(f.said_by or "", "고객")
 
@@ -170,33 +180,6 @@ def render_prompt(company: str, conversation: Conversation, memory: CompanyMemor
     return "\n".join(lines)
 
 
-# What the matching prompt shows of each known person; their latest facts, so the prompt stays
-# bounded for long-running customers (no evaluation scenario has more than 16).
-LINK_FACTS_PER_PERSON = 20
-
-
-def render_link_prompt(company: str, conversation: Conversation, memory: CompanyMemory, ids: PromptIds) -> str:
-    """Known people with what each said before, then this conversation, for matching speakers only."""
-    when = format_date(conversation.occurred_at.date())
-    titles = {c.id: f"{format_date(c.occurred_at.date())} \"{c.title}\"" for c in memory.conversations}
-    lines = [f"고객사: {company}", "", "이전 대화에서 만난 고객 쪽 사람:"]
-    for p in memory.people:
-        seen = ", ".join(titles.get(c, c) for c in dict.fromkeys(c for c, _ in p.appearances))
-        lines.append(f"- {ids.short[p.id]} {person_label(p)}, {p.role_in_deal}, 나온 대화: {seen}")
-        for f in [f for f in memory.facts if f.said_by == p.id][-LINK_FACTS_PER_PERSON:]:
-            status = f" ({'완료' if f.status == 'done' else '남음'})" if f.type == "promise" else ""
-            lines.append(f"  · [{f.type}] {f.content}{status}")
-    lines += ["", f"이번 대화: {when} {KIND_LABELS.get(conversation.kind, conversation.kind)} \"{conversation.title}\"",
-              "(발화 id | 화자 라벨(역할): 내용)"]
-    if seller_unknown(conversation):
-        lines.append(NO_SELLER_LINK_NOTE)
-    lines += [
-        f"[{ids.short[u.id]}] {speaker_label(u.role, u.speaker)}({ROLE_LABELS[u.role]}): {u.text}"
-        for u in conversation.utterances
-    ]
-    return "\n".join(lines)
-
-
 def valid_date(value: str | None) -> str | None:
     try:
         return date.fromisoformat(value).isoformat() if value else None
@@ -208,13 +191,15 @@ def clean(value: str | None) -> str | None:
     return (value or "").strip() or None
 
 
+logger = logging.getLogger(__name__)
+
+
 class MemoryBuilder:
     """Builds one company's memory by extracting its conversations in date order."""
 
-    def __init__(self, llm: StructuredLLM, relink: bool = False) -> None:
+    def __init__(self, llm: StructuredLLM, reviewer: StructuredLLM | None = None) -> None:
         self.llm = llm
-        # A second call that only matches speakers to known people (see relink()).
-        self.relink = relink
+        self.reviewer = reviewer
 
     def build(self, company: str, conversations: list[Conversation]) -> CompanyMemory:
         memory = CompanyMemory(company=company, conversations=[], people=[], facts=[])
@@ -224,84 +209,21 @@ class MemoryBuilder:
 
     def add(self, memory: CompanyMemory, conversation: Conversation) -> None:
         """Extract one conversation with the memory so far and apply it to that memory."""
+        before = memory.model_copy(deep=True) if self.reviewer is not None else None
         ids = PromptIds(memory, conversation)
         extraction = self.llm.generate(
             SYSTEM_PROMPT, render_prompt(memory.company, conversation, memory, ids), ConversationExtraction
         )
         extraction = ids.restore_extraction(extraction)
-        if self.relink and memory.people:
-            extraction = self.linked(memory, conversation, extraction, ids)
         apply_extraction(memory, conversation, extraction)
-
-    def linked(self, memory: CompanyMemory, conversation: Conversation, extraction: ConversationExtraction,
-               ids: PromptIds) -> ConversationExtraction:
-        """The extraction with known_person_id decided by a call that does nothing but match people.
-
-        The extraction call also pairs speakers with known people, but alongside everything else it
-        often skips them or pairs them by speaking order. A name said in this conversation still wins.
-        """
-        try:
-            links = self.llm.generate(
-                LINKING_PROMPT, render_link_prompt(memory.company, conversation, memory, ids), PersonLinks
-            )
-        except AppError as exc:
-            # The extraction already has its own matching; losing this check is better than losing it all.
-            logger.warning("Person matching failed, keeping the extraction's own: %s", exc.message)
-            return extraction
-        speakers = {speaker_label(u.role, u.speaker) for u in conversation.utterances}
-        utterance_ids = {u.id for u in conversation.utterances}
-        known = {p.id for p in memory.people}
-        decided: dict[str, str | None] = {}
-        for link in links.links:
-            label = link.speaker.strip()
-            label = label if label in speakers else ROLE_SUFFIX.sub("", label)
-            person_id = ids.restore(link.known_person_id)
-            evidence = [e for e in map(ids.restore, link.evidence_utterance_ids) if e in utterance_ids]
-            decided[label] = person_id if person_id in known and evidence else None
-
-        by_id = {p.id: p for p in memory.people}
-        people, kept = [], []
-        for p in with_own_labels(extraction, speakers).people:
-            chosen = by_id.get(decided.get(p.speaker) or "")
-            if chosen is None:
-                # Not confirmed here: a link the extraction only guessed (no name said in this
-                # conversation) is dropped; a wrong name on a person is worse than none.
-                kept.append(without_guess(memory, conversation, p))
-                continue
-            # A name said in this conversation stays, unless only the speaker says it and it is
-            # another known person's ("김서연 과장님께 전달했습니다").
-            name = full_name(p)
-            if name and said_of(conversation, p.speaker, name, clean(p.name),
-                                fits=not any(k.name == name and k is not chosen for k in memory.people)):
-                kept.append(p)
-                continue
-            # A name or surname not said for this speaker was copied from a guess; drop it so the
-            # speaker is matched only by the decision above. The title stays even when not said: it
-            # is often guessed right from what the speaker does, and one that disagrees with the
-            # person picked keeps a wrong pick from merging two people (S086 in the eval).
-            surname, title = clean(p.surname), clean(p.title)
-            said_surname = surname and title and said_of(
-                conversation, p.speaker, surname + title.split()[-1],
-                fits=surname == chosen.surname or (chosen.name or "").startswith(surname)
-                or not (chosen.surname or chosen.name))
-            people.append(p.model_copy(update={
-                "known_person_id": chosen.id, "name": None, "surname": surname if said_surname else None,
-            }))
-        # Matched speakers first, so a kept guess cannot take a person a matched speaker is.
-        return extraction.model_copy(update={"people": people + kept})
-
-
-def without_guess(memory: CompanyMemory, conversation: Conversation, extracted: ExtractedPerson) -> ExtractedPerson:
-    """The speaker without a link to a known person that this conversation gives no name for:
-    such a link was guessed from context, and about one in four of those put the speaker on the
-    wrong person. A name or surname not said here was copied from that guess and goes with it."""
-    _, inferred = find_person(memory, conversation, extracted, set())
-    if not inferred:
-        return extracted
-    surname, title = clean(extracted.surname), clean(extracted.title)
-    said_surname = surname and title and named_in(conversation, surname + title.split()[-1])
-    return extracted.model_copy(update={"known_person_id": None, "name": None,
-                                        "surname": surname if said_surname else None})
+        if self.reviewer is not None:
+            checked = memory.model_copy(deep=True)
+            try:
+                review_memory(self.reviewer, before, checked, conversation)
+            except AppError as exc:
+                logger.warning("Memory review failed; keeping extraction: %s", exc.code)
+            else:
+                memory.facts = checked.facts
 
 
 def full_name(extracted: ExtractedPerson) -> str | None:
@@ -336,55 +258,24 @@ def named_in(conversation: Conversation, *names: str | None, not_by: str | None 
     return any(n and n.replace(" ", "") in text for n in names)
 
 
-def said_of(conversation: Conversation, speaker: str, *names: str | None, fits: bool) -> bool:
-    """Whether a name is said for this speaker: by someone else (calling them by it), or by the
-    speaker themselves when it fits the person matched (introducing themselves, not someone else)."""
-    return named_in(conversation, *names, not_by=speaker) or fits and named_in(conversation, *names)
-
-
 def find_person(memory: CompanyMemory, conversation: Conversation, extracted: ExtractedPerson,
                 taken: set[str]) -> tuple[Person | None, bool]:
-    """The known person this speaker is, and whether that was only inferred from context."""
-    people = {p.id: p for p in memory.people if p.id not in taken}
+    """Without voice, match only an unambiguous name explicitly present in this conversation."""
+    people = [p for p in memory.people if p.id not in taken]
     name, title = full_name(extracted), clean(extracted.title)
     surname = clean(extracted.surname) or (name[:1] if name else None)
     if name:
-        for p in people.values():
-            if p.name == name:
-                # Models also copy a known person's name onto a speaker they only guess is that
-                # person; a name this conversation never says is such a guess, so mark it inferred.
-                return p, not named_in(conversation, name, clean(extracted.name))
-    known = people.get(extracted.known_person_id or "")
-    if surname:
-        candidates = [
-            p for p in people.values()
-            if (p.surname == surname or (p.name or "").startswith(surname))
-            and not (name and p.name and p.name != name)
-            and titles_agree(title, p.title)
-        ]
-        if candidates:
-            # Two people can share a surname and title (two 박 대리); the model's pick decides, and
-            # without one the speaker stays apart: merging two people is worse than not linking.
-            if known in candidates:
-                p = known
-            elif len(candidates) == 1:
-                [p] = candidates
-            else:
-                return None, False
-            # Same for a surname: it counts when said with a title ("박 대리") or in the full name.
-            titles = [t.split()[-1] for t in (title, p.title) if t]
-            return p, not named_in(conversation, name, p.name, *(surname + t for t in titles))
-    # A context-only link needs something to link on (a name, a title or what the person said
-    # before, which the prompt shows) and nothing that contradicts it; merging two real people
-    # is worse than leaving a speaker unnamed.
-    if (
-        known is not None
-        and (known.name or known.surname or known.title or any(f.said_by == known.id for f in memory.facts))
-        and not (name and known.name and known.name != name)
-        and not (surname and known.surname and known.surname != surname)
-        and titles_agree(title, known.title)
-    ):
-        return known, True
+        candidates = [p for p in people if p.name == name]
+        if len(candidates) == 1 and named_in(conversation, name, clean(extracted.name)):
+            return candidates[0], False
+        return None, False
+    if surname and title:
+        candidates = [p for p in people
+                      if (p.surname == surname or (p.name or "").startswith(surname))
+                      and titles_agree(title, p.title)
+                      and named_in(conversation, p.name, surname + title.split()[-1])]
+        if len(candidates) == 1:
+            return candidates[0], False
     return None, False
 
 
@@ -411,6 +302,96 @@ def unused_id(memory: CompanyMemory, prefix: str, n: int, width: int = 1) -> str
     return f"{prefix}{n:0{width}d}"
 
 
+def ensure_anonymous_label(memory: CompanyMemory, person: Person) -> None:
+    """Persist a distinct label; never derive identity from A/B labels of a later recording."""
+    if person.anonymous_label:
+        return
+    used = {p.anonymous_label for p in memory.people}
+    n = 1
+    while f"담당자 {n} (이름 미상)" in used:
+        n += 1
+    person.anonymous_label = f"담당자 {n} (이름 미상)"
+
+
+def evidenced_identity(conversation: Conversation, extracted: ExtractedPerson) -> ExtractedPerson:
+    """Voice establishes continuity; new identity attributes need current utterance evidence."""
+    sources = {u.id: u for u in conversation.utterances}
+    evidence = [sources[i].text for i in extracted.source_utterance_ids if i in sources]
+    text = "".join(evidence).replace(" ", "")
+    name, surname, title = full_name(extracted), clean(extracted.surname), clean(extracted.title)
+    return extracted.model_copy(update={
+        "name": extracted.name if name and name.replace(" ", "") in text else None,
+        "surname": surname if surname and surname.replace(" ", "") in text else None,
+        "title": title if title and title.replace(" ", "") in text else None,
+        "role_in_deal": extracted.role_in_deal if evidence else "unknown",
+    })
+
+
+def find_mentioned_person(memory: CompanyMemory, extracted: ExtractedPerson) -> Person | None:
+    """Give an explicitly named, previously mention-only person their first voice reference.
+
+    Never override a stored voice mismatch or resolve duplicate names using context.
+    """
+    name, surname, title = full_name(extracted), clean(extracted.surname), clean(extracted.title)
+    candidates = [p for p in memory.people if name and p.name == name]
+    if not candidates and surname and title:
+        candidates = [p for p in memory.people if p.surname == surname and p.title == title
+                      and (not name or p.name is None)]
+    if len(candidates) == 1:
+        person = candidates[0]
+        if person.mentioned_in and not person.appearances and person.voiceprint is None:
+            return person
+    return None
+
+
+def approval_person(memory: CompanyMemory, conversation: Conversation, target: ExtractedApprover,
+                    sources: list[str], person_of_speaker: dict[str, str]) -> str | None:
+    """Represent a stated approval dependency, without inventing attendance or a voice."""
+    text = "".join(u.text for u in conversation.utterances if u.id in sources).replace(" ", "")
+    if "최종" not in text or not any(word in text for word in ("승인", "결재", "결정")):
+        return None
+    name, surname, title = clean(target.name), clean(target.surname), clean(target.title)
+    if name and surname and len(name) <= 2 and not name.startswith(surname):
+        name = surname + name
+    if name and name.replace(" ", "") not in text:
+        return None
+    if title and title.replace(" ", "") not in text:
+        return None
+    if surname and surname.replace(" ", "") not in text:
+        return None
+    by_label = person_of_speaker.get(target.speaker or "")
+    if by_label:
+        person = next(p for p in memory.people if p.id == by_label)
+        # A named third party must never replace the voice-matched participant.
+        if name and name != person.name:
+            return None
+        if surname and surname != person.surname:
+            return None
+    else:
+        if not name and not (surname and title):
+            return None
+        candidates = ([p for p in memory.people if p.name == name] if name else
+                      [p for p in memory.people if (p.surname == surname or (p.name or "").startswith(surname))
+                       and p.title == title])
+        if len(candidates) > 1:
+            return None
+        if candidates:
+            person = candidates[0]
+        else:
+            person = Person(id=unused_id(memory, f"{conversation.id}-P", len(memory.people)+1),
+                            name=name, surname=surname or (name or "")[:1] or None,
+                            title=title, role_in_deal="unknown", appearances=[])
+            memory.people.append(person)
+    ensure_anonymous_label(memory, person)
+    if conversation.id not in person.mentioned_in:
+        person.mentioned_in.append(conversation.id)
+    for source in sources:
+        evidence = (conversation.id, source)
+        if evidence not in person.identity_sources:
+            person.identity_sources.append(evidence)
+    return person.id
+
+
 def apply_extraction(memory: CompanyMemory, conversation: Conversation, extraction: ConversationExtraction) -> None:
     """Add one conversation's extraction, dropping anything that does not point at real data."""
     # A conversation may come after later ones (backend retrying a failed one). What it says can
@@ -423,17 +404,44 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
     speakers = {speaker_label(u.role, u.speaker) for u in conversation.utterances}
     extraction = with_own_labels(extraction, speakers)
 
+    by_voice = match_by_voice(memory, conversation)
+    if conversation.voices:
+        # Identity must not depend on whether the model remembered to emit a person row.
+        present = {p.speaker for p in extraction.people}
+        sellers = {u.speaker for u in conversation.utterances if u.role == "me"} | {SELLER}
+        customers = ({u.speaker for u in conversation.utterances if u.role != "me"}
+                     & conversation.voices.keys()) | by_voice.keys()
+        customers |= {u.speaker for u in conversation.utterances if u.role == "customer"}
+        customers -= sellers
+        for speaker in sorted(customers - present - {SELLER}):
+            extraction.people.append(ExtractedPerson(speaker=speaker, known_person_id=None, name=None,
+                                                      surname=None, title=None, role_in_deal="unknown"))
     person_of_speaker: dict[str, str] = {}
     for extracted in extraction.people:
         if extracted.speaker not in speakers or extracted.speaker == SELLER or extracted.speaker in person_of_speaker:
             continue
-        person, inferred = find_person(memory, conversation, extracted, set(person_of_speaker.values()))
+        # Voice is authoritative when supplied, including partial or unmatched voices.
+        # Without voice data only an explicitly stated, unique name can link a person.
+        person = by_voice.get(extracted.speaker)
+        inferred = False
+        if not conversation.voices:
+            person, inferred = find_person(memory, conversation, extracted, set(person_of_speaker.values()))
+        if conversation.voices:
+            extracted = evidenced_identity(conversation, extracted)
+            if person is None:
+                person = find_mentioned_person(memory, extracted)
+                if person is not None and person.id in person_of_speaker.values():
+                    person = None
+        # Do not carry a name copied from an earlier person onto a new/unmatched speaker.
+        if full_name(extracted) and not named_in(conversation, full_name(extracted), clean(extracted.name)):
+            extracted = extracted.model_copy(update={"name": None, "surname": None})
         if person is None:
             # Scoped to the conversation so it never collides with ids backend already stores.
             person = Person(id=unused_id(memory, f"{conversation.id}-P", len(person_of_speaker) + 1),
                             name=None, title=None,
                             role_in_deal=extracted.role_in_deal, appearances=[])
             memory.people.append(person)
+        ensure_anonymous_label(memory, person)
         person.name = person.name or full_name(extracted)
         person.surname = person.surname or clean(extracted.surname) or (person.name or "")[:1] or None
         title = clean(extracted.title)
@@ -442,12 +450,21 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
             person.title = title
         if extracted.role_in_deal != "unknown":
             person.role_in_deal = extracted.role_in_deal
+        if full_name(extracted) or clean(extracted.surname) or title or extracted.role_in_deal != "unknown":
+            for source in extracted.source_utterance_ids:
+                evidence = (conversation.id, source)
+                if source in utterance_ids and evidence not in person.identity_sources:
+                    person.identity_sources.append(evidence)
         person.appearances.append((conversation.id, extracted.speaker))
         if inferred:
             person.inferred_in.append(conversation.id)
+        voice = conversation.voices.get(extracted.speaker)
+        if voice is not None:
+            remember_voice(person, voice)
         person_of_speaker[extracted.speaker] = person.id
 
     facts = {f.id: f for f in memory.facts}
+    created_ids: set[str] = set()
     for n, extracted in enumerate(extraction.facts, start=1):
         sources = [i for i in extracted.source_utterance_ids if i in utterance_ids]
         if not sources:
@@ -464,21 +481,35 @@ def apply_extraction(memory: CompanyMemory, conversation: Conversation, extracti
         if extracted.type == "promise":
             fact.owner = extracted.owner or ("me" if extracted.speaker == SELLER else "customer")
             fact.due_text = extracted.due_text
-            fact.due_at = valid_date(extracted.due_date)
-            fact.status = "open"
+            fact.due_at = deadline(extracted.due_text, conversation.occurred_at.date(), extracted.due_date)
+            fact.status = extracted.status or "open"
+            if fact.status == "done":
+                fact.resolved_in = conversation.id
         previous = facts.get(extracted.supersedes_fact_id or "")
-        if previous is not None and previous.superseded_by is None:
+        if previous is not None and (previous.superseded_by is None or previous.superseded_by in created_ids):
             if previous.id in not_newer:
                 fact.supersedes = previous.id
-                previous.superseded_by = fact.id
+                previous.superseded_by = previous.superseded_by or fact.id
             else:
                 # The prompt shows only current facts, so a late conversation can only be matched
                 # with the newer fact on the same point; that one replaced this, not the reverse.
                 fact.superseded_by = previous.id
                 previous.supersedes = previous.supersedes or fact.id
+        if extracted.type == "decision" and extracted.approver is not None:
+            fact.approver_id = approval_person(memory, conversation, extracted.approver,
+                                               sources, person_of_speaker)
         memory.facts.append(fact)
+        created_ids.add(fact.id)
 
-    for fact_id in extraction.resolved_promise_ids:
+    reviewed = {update.fact_id for update in extraction.promise_updates}
+    unresolved = {update.fact_id for update in extraction.promise_updates if update.status == "open"}
+    # Explicit item checks take precedence over the legacy list; conflicting checks stay open.
+    resolved = set(extraction.resolved_promise_ids) - reviewed
+    for update in extraction.promise_updates:
+        if (update.status == "done" and update.fact_id not in unresolved
+                and any(i in utterance_ids for i in update.source_utterance_ids)):
+            resolved.add(update.fact_id)
+    for fact_id in resolved:
         promise = facts.get(fact_id)
         if promise is not None and promise.id in not_newer and promise.type == "promise" and promise.status == "open":
             promise.status = "done"

@@ -6,12 +6,11 @@ import pytest
 
 from app.features.memory import answering, extraction
 from app.features.memory.prompt_files import fill, schema_words
-from app.schemas.memory import ConversationExtraction, PersonLinks
+from app.schemas.memory import ConversationExtraction
 
 
 @pytest.mark.parametrize("instructions", [
-    extraction.SYSTEM_PROMPT, extraction.LINKING_PROMPT, extraction.NO_SELLER_NOTE,
-    extraction.NO_SELLER_LINK_NOTE, answering.ASK_PROMPT, answering.ASK_MORE_PROMPT,
+    extraction.SYSTEM_PROMPT, extraction.NO_SELLER_NOTE, answering.ASK_PROMPT, answering.ASK_MORE_PROMPT,
 ])
 def test_every_placeholder_is_filled(instructions: str) -> None:
     assert "$" not in instructions
@@ -29,11 +28,10 @@ def test_schema_words_are_the_reply_fields_and_their_allowed_values() -> None:
     assert words["resolved_promise_ids"] == "resolved_promise_ids"
     # Nested models' fields and Literal values count too.
     assert {"source_utterance_ids", "known_person_id", "promise", "decision_maker", "customer"} <= set(words)
-    assert "evidence_utterance_ids" in schema_words(PersonLinks)
 
 
 def test_instructions_use_the_words_the_records_are_written_with() -> None:
     assert f'영업 담당자("{extraction.SELLER}")' in extraction.SYSTEM_PROMPT
-    assert f'"{extraction.OPEN_PROMISES}" 중 끝난 것은' in extraction.SYSTEM_PROMPT
+    assert f'"{extraction.OPEN_PROMISES}"' in extraction.SYSTEM_PROMPT
     assert f'"{answering.NEAR}"는 초안의 근거' in answering.ASK_MORE_PROMPT
     assert f'"{answering.CHANGED}"으로 표시된' in answering.ASK_PROMPT

@@ -67,9 +67,11 @@ class Settings(BaseSettings):
     # Sent as reasoning_effort (low | medium | high); empty = model default. With gpt-6-luna, /ask at
     # medium answered 3 points better on unseen scenarios than at low (about 20 s and 2 won a question).
     llm_reasoning_effort: str | None = "medium"
-    # /extract only; empty = LLM_REASONING_EFFORT. gpt-6-luna kept more of each meeting at medium than
-    # at low (question answering on its memory 79.7% -> 81.2%) for about 2 won a conversation.
-    llm_extraction_reasoning_effort: str | None = "medium"
+    # /extract copies facts from the supplied conversation; identity is resolved by code.
+    # Keep reasoning low by default. None falls back to LLM_REASONING_EFFORT.
+    llm_extraction_reasoning_effort: str | None = "low"
+    # Optional fact-link/task review after extraction; never used for speaker identity.
+    memory_review_enabled: bool = True
 
 @lru_cache
 def get_settings() -> Settings:
