@@ -259,6 +259,11 @@ class ExtractResult(BaseModel):
     facts: list[MemoryFact]
 
 
+class ReconcileRequest(ExtractRequest):
+    # Already extracted data, loaded from backend storage. No extraction LLM is used.
+    extraction: ExtractResult
+
+
 # POST /memory/ask: a question answered from the stored memory only, no advice.
 
 class AskPassage(BaseModel):
