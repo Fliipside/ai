@@ -59,14 +59,18 @@ def visible_part(memory: CompanyMemory) -> CompanyMemory:
     people = []
     for p in memory.people:
         appearances = [(c, s) for c, s in p.appearances if c in shown]
-        if appearances:
+        mentions = [c for c in p.mentioned_in if c in shown]
+        if appearances or mentions:
             people.append(p.model_copy(update={
-                "appearances": appearances, "inferred_in": [c for c in p.inferred_in if c in shown],
+                "appearances": appearances, "mentioned_in": mentions,
+                "identity_sources": [(c, u) for c, u in p.identity_sources if c in shown],
+                "inferred_in": [c for c in p.inferred_in if c in shown],
             }))
     known = {p.id for p in people}
     # A promise kept in a conversation left out still looks open; that it was kept comes from that conversation.
     facts = [
         f.model_copy(update={"said_by": f.said_by if f.said_by in known or f.said_by == "me" else None,
+                             "approver_id": f.approver_id if f.approver_id in known else None,
                              "resolved_in": f.resolved_in if f.resolved_in in shown else None,
                              "status": "open" if f.status == "done" and f.resolved_in not in shown else f.status})
         for f in memory.facts if f.conversation_id in shown
@@ -112,6 +116,8 @@ def build_graph(memory: CompanyMemory, as_of: str | None = None) -> dict:
                       "inferred_in": p.inferred_in,
                       "label": f"{person_label(p)}\n{ROLE_IN_DEAL_LABELS[p.role_in_deal]}{guessed}"})
         edges.append({"from": p.id, "to": "company", "type": "member_of", "label": "소속"})
+        for cid in p.mentioned_in:
+            edges.append({"from": p.id, "to": cid, "type": "mentioned_in", "label": "언급", "dashes": True})
 
     spoke_in = attendees(memory)
     for c in sorted(memory.conversations, key=lambda c: c.occurred_at):
@@ -138,6 +144,9 @@ def build_graph(memory: CompanyMemory, as_of: str | None = None) -> dict:
                       "dashes": True})
         if f.said_by:
             edges.append({"from": f.said_by, "to": f.id, "type": "said", "label": "말함"})
+        if f.approver_id and not f.superseded_by:
+            edges.append({"from": f.id, "to": f.approver_id, "type": "approval_by", "label": "최종 승인 담당",
+                          "evidence_fact_id": f.id})
         if f.type == "promise" and f.owner == "me" and f.said_by != "me":
             edges.append({"from": "me", "to": f.id, "type": "todo", "label": "할 일"})
         if f.supersedes:
@@ -161,7 +170,7 @@ def build_timeline(memory: CompanyMemory, as_of: str | None = None) -> Timeline:
     made_in, done_in = defaultdict(list), defaultdict(list)
     for f in memory.facts:
         made_in[f.conversation_id].append(f)
-        if f.resolved_in:
+        if f.resolved_in and f.resolved_in != f.conversation_id:
             done_in[f.resolved_in].append(f)
 
     entries = []
@@ -175,7 +184,9 @@ def build_timeline(memory: CompanyMemory, as_of: str | None = None) -> Timeline:
         for f in made_in[c.id]:
             previous = facts.get(f.supersedes or "")
             events.append(TimelineEvent(
-                type="changed" if previous else "promise" if f.type == "promise" else "fact",
+                type=("changed" if previous else "promise_done" if f.type == "promise"
+                      and f.status == "done" and f.resolved_in == f.conversation_id
+                      else "promise" if f.type == "promise" else "fact"),
                 fact_id=f.id, fact_type=f.type, content=f.content, said_by=who(f), owner=f.owner,
                 due_at=f.due_at, previous_content=previous.content if previous else None,
             ))

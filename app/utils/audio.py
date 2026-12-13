@@ -18,7 +18,11 @@ class AudioChunk:
 
 
 def to_wav_16k_mono(source: Path, dest: Path, max_seconds: float | None = None) -> Path:
-    """Convert to 16kHz mono 16-bit WAV, stopping after max_seconds if given."""
+    return to_wav_16k(source, dest, max_seconds, mono=True)
+
+
+def to_wav_16k(source: Path, dest: Path, max_seconds: float | None = None, *, mono: bool = False) -> Path:
+    """Convert to 16kHz PCM; preserve channels until the call-channel decision is made."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise AppError(
@@ -32,7 +36,7 @@ def to_wav_16k_mono(source: Path, dest: Path, max_seconds: float | None = None) 
         [
             ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", str(source),
-            "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-sample_fmt", "s16",
+            "-vn", *(["-ac", "1"] if mono else []), "-ar", str(SAMPLE_RATE), "-sample_fmt", "s16",
             *limit,
             str(dest),
         ],

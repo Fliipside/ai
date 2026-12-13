@@ -24,6 +24,9 @@ class Diarization(BaseModel):
     embeddings: dict[str, list[float]] = {}
     # Embedder name these vectors are comparable with (see SpeakerEmbedder.name), if any.
     embedding_engine: str | None = None
+    # Reliable nonoverlapping speech intervals for reference extraction. None is the legacy
+    # provider path; an empty mapping means no trustworthy reference speech was found.
+    voice_spans: dict[str, list[tuple[float, float]]] | None = None
 
 
 class Utterance(BaseModel):

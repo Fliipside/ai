@@ -58,15 +58,20 @@ class Settings(BaseSettings):
     # does not wait for them (about 2 GB each, downloaded on the first run).
     memory_preload_models: bool = False
 
-    # LLM that extracts key information from conversations (OpenAI-compatible gateway).
+    # LLM for /extract and /ask: any OpenAI-compatible API. gpt-6-luna on the contest gateway; for OpenAI
+    # directly set LLM_BASE_URL=https://api.openai.com/v1 and an OpenAI key.
+    # gpt-6-luna costs about a tenth of claude-sonnet-5-5; its accuracy against it is in README (핵심 정보 추출·관계 기억 구성).
     llm_api_key: SecretStr = SecretStr("")
     llm_base_url: str = "https://gateway.aitestbed.kr/v1"
-    llm_model: str = "claude-sonnet-5-5"
-    # Passed to the gateway as reasoning_effort (low | medium | high); empty = model default.
-    # low keeps hidden reasoning small on short conversations (it was ~90% of the bill on Opus at
-    # the default); an hour-long meeting still used about 11,000 reasoning tokens.
-    llm_reasoning_effort: str | None = "low"
-
+    llm_model: str = "gpt-6-luna"
+    # Sent as reasoning_effort (low | medium | high); empty = model default. With gpt-6-luna, /ask at
+    # medium answered 3 points better on unseen scenarios than at low (about 20 s and 2 won a question).
+    llm_reasoning_effort: str | None = "medium"
+    # /extract copies facts from the supplied conversation; identity is resolved by code.
+    # Keep reasoning low by default. None falls back to LLM_REASONING_EFFORT.
+    llm_extraction_reasoning_effort: str | None = "low"
+    # Optional fact-link/task review after extraction; never used for speaker identity.
+    memory_review_enabled: bool = True
 
 @lru_cache
 def get_settings() -> Settings:

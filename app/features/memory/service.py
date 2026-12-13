@@ -83,8 +83,9 @@ MAX_PROMPT_MEMORY_LINES = 600
 class ExtractionService:
     """One conversation + the stored memory -> what to upsert; backend stores the memory."""
 
-    def __init__(self, llm: StructuredLLM) -> None:
+    def __init__(self, llm: StructuredLLM, reviewer: StructuredLLM | None = None) -> None:
         self.llm = llm
+        self.reviewer = reviewer
 
     def extract(self, request: ExtractRequest) -> ExtractResult:
         state = request.memory
@@ -105,8 +106,7 @@ class ExtractionService:
                                    f"(사람·남은 약속·현재 정보 합계 {MAX_PROMPT_MEMORY_LINES}개까지).")
         people_before = {p.id: p.model_dump() for p in memory.people}
         facts_before = {f.id: f.model_dump() for f in memory.facts}
-        # relink: a second call that only matches speakers to known people (fewer wrong merges).
-        MemoryBuilder(self.llm, relink=True).add(memory, request.conversation)
+        MemoryBuilder(self.llm, self.reviewer).add(memory, request.conversation)
         return ExtractResult(
             model=self.llm.name,
             people=[p for p in memory.people if people_before.get(p.id) != p.model_dump()],

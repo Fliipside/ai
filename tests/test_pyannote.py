@@ -137,3 +137,24 @@ def test_embedder_name_tells_other_models_apart() -> None:
     # The default model keeps the plain name that already stored voiceprints carry.
     assert embedding.PyannoteEmbedder(hf_token="").name == "pyannote"
     assert embedding.PyannoteEmbedder(hf_token="", model="/models/other").name == "pyannote:/models/other"
+
+
+def test_refine_sets_minimum_without_fixing_total_speakers(monkeypatch, tmp_path):
+    output = SimpleNamespace(
+        speaker_diarization=FakeAnnotation([(0, 1, 'A')]),
+        exclusive_speaker_diarization=FakeAnnotation([(0, 1, 'A')]),
+        speaker_embeddings=None,
+    )
+    calls = []
+
+    def pipeline(file, **hints):
+        calls.append(hints)
+        return output
+
+    monkeypatch.setattr(diarization, 'load_pipeline', lambda *args: pipeline)
+    monkeypatch.setattr(diarization, 'load_waveform', lambda path: object())
+    provider = diarization.PyannoteDiarizer(hf_token='')
+    provider.diarize(tmp_path / 'unused.wav')
+    provider.refine(tmp_path / 'unused.wav', min_speakers=2)
+
+    assert calls == [{'num_speakers': None}, {'num_speakers': None, 'min_speakers': 2}]

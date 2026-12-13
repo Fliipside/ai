@@ -11,6 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from app.features.memory.reconciliation import ReconciliationService
 from app.features.memory.service import (
     AskService,
     ExtractionService,
@@ -18,7 +19,7 @@ from app.features.memory.service import (
     relation_graph,
     relation_timeline,
 )
-from app.providers.llm import create_llm
+from app.providers.llm import create_llm, create_memory_reviewer
 from app.providers.rerank import create_reranker
 from app.providers.text_embedding import create_text_embedder
 from app.schemas.memory import (
@@ -28,6 +29,7 @@ from app.schemas.memory import (
     ChunkResult,
     ExtractRequest,
     ExtractResult,
+    ReconcileRequest,
     QueryRequest,
     QueryVector,
     RelationGraph,
@@ -66,7 +68,23 @@ def app_llm(request: Request, extraction: bool = False):
 
 
 def get_extraction_service(request: Request) -> ExtractionService:
-    return ExtractionService(app_llm(request, extraction=True))
+    state = request.app.state
+    reviewer = None
+    if state.settings.memory_review_enabled:
+        if getattr(state, "memory_reviewer", None) is None:
+            state.memory_reviewer = create_memory_reviewer(state.settings)
+        reviewer = state.memory_reviewer
+    return ExtractionService(app_llm(request, extraction=True), reviewer)
+
+
+def get_reconciliation_service(request: Request) -> ReconciliationService:
+    state = request.app.state
+    reviewer = None
+    if state.settings.memory_review_enabled:
+        if getattr(state, "memory_reviewer", None) is None:
+            state.memory_reviewer = create_memory_reviewer(state.settings)
+        reviewer = state.memory_reviewer
+    return ReconciliationService(reviewer)
 
 
 def get_ask_service(request: Request) -> AskService:
@@ -98,9 +116,16 @@ async def rerank(body: RerankRequest, service: Service) -> ApiResponse[RerankRes
 
 @router.post("/extract", response_model=ApiResponse[ExtractResult])
 async def extract(body: ExtractRequest, service: Extraction) -> ApiResponse[ExtractResult]:
-    # One LLM call, plus a second that matches speakers when people are already known; usually
-    # 20-60 seconds. Backend should run it after saving the analysis.
+    # Code matches voices; extract facts, then optionally confirm links and task completion.
+    # Backend stores the analysis first, then upserts the returned memory changes.
     return ApiResponse[ExtractResult].ok(await on_llm_thread(service.extract, body))
+
+
+@router.post("/reconcile", response_model=ApiResponse[ExtractResult])
+async def reconcile(body: ReconcileRequest,
+                    service: Annotated[ReconciliationService, Depends(get_reconciliation_service)]) -> ApiResponse[ExtractResult]:
+    # Preserve cached people/fact content; only revisit version/completion relationships.
+    return ApiResponse[ExtractResult].ok(await on_llm_thread(service.reconcile, body))
 
 
 @router.post("/graph", response_model=ApiResponse[RelationGraph])

@@ -171,13 +171,13 @@ def test_analyze_rejects_too_long_audio(tmp_path: Path) -> None:
 @requires_ffmpeg
 def test_analyze_converts_only_past_the_limit(tmp_path: Path, monkeypatch) -> None:
     limits = []
-    original = pipeline_module.to_wav_16k_mono
+    original = pipeline_module.to_wav_16k
 
     def convert(source, dest, max_seconds=None):
         limits.append(max_seconds)
         return original(source, dest, max_seconds)
 
-    monkeypatch.setattr(pipeline_module, "to_wav_16k_mono", convert)
+    monkeypatch.setattr(pipeline_module, "to_wav_16k", convert)
     pipeline = VoicePipeline(FakeStt(), FakeDiarizer(), FakeEmbedder(), max_audio_seconds=1)
 
     with pytest.raises(AppError):

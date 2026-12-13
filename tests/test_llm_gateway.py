@@ -3,6 +3,7 @@
 
 import asyncio
 import time
+from typing import Literal
 
 import pytest
 from pydantic import BaseModel
@@ -58,6 +59,20 @@ def test_code_fence_around_json_is_accepted() -> None:
     assert llm.generate("지시", "입력", Reply).answer == "네"
 
 
+def test_sentence_around_json_is_ignored_without_asking_again() -> None:
+    llm = ScriptedGateway(['답을 정리했습니다.\n{"answer": "네", "score": 4}\n확인해 주세요.'])
+
+    assert llm.generate("지시", "입력", Reply) == Reply(answer="네", score=4)
+    assert (len(llm.sent), llm.usage["retries"]) == (1, 0)
+
+
+def test_prose_without_json_is_asked_again() -> None:
+    llm = ScriptedGateway(['답을 찾을 수 없습니다.', '{"answer": "네", "score": 1}'])
+
+    assert llm.generate("지시", "입력", Reply).score == 1
+    assert llm.usage["retries"] == 1
+
+
 def test_empty_reply_is_asked_again_with_the_same_messages() -> None:
     llm = ScriptedGateway([None, '{"answer": "네", "score": 1}'])
 
@@ -72,6 +87,40 @@ def test_wrong_shape_is_asked_again_with_the_error() -> None:
     assert llm.generate("지시", "입력", Reply).score == 2
     assert llm.sent[1][-2] == {"role": "assistant", "content": '{"answer": "네"}'}
     assert "score" in llm.sent[1][-1]["content"]
+
+
+class Item(BaseModel):
+    kind: Literal["a", "b"]
+    note: str | None
+
+
+class Items(BaseModel):
+    items: list[Item]
+
+
+def test_item_that_does_not_fit_is_left_out_without_asking_again(caplog) -> None:
+    # Asked to fix one bad item of a long reply, gpt-6-luna sent back only that item.
+    llm = ScriptedGateway(['{"items": [{"kind": "a", "note": "1"}, {"kind": "박지훈", "note": "2"}, '
+                           '{"kind": "b", "note": "3"}]}'])
+
+    assert [i.note for i in llm.generate("지시", "입력", Items).items] == ["1", "3"]
+    assert (len(llm.sent), llm.usage["retries"]) == (1, 0)
+    assert "items.1.kind" in caplog.text and "박지훈" not in caplog.text
+
+
+def test_key_missing_from_an_item_reads_as_null() -> None:
+    llm = ScriptedGateway(['{"items": [{"kind": "a"}, {"kind": "b", "note": "2"}]}'])
+
+    assert llm.generate("지시", "입력", Items).items == [Item(kind="a", note=None), Item(kind="b", note="2")]
+    assert len(llm.sent) == 1
+
+
+def test_list_mostly_wrong_is_asked_again() -> None:
+    llm = ScriptedGateway(['{"items": [{"kind": "x", "note": "1"}, {"kind": "y", "note": "2"}]}',
+                           '{"items": [{"kind": "a", "note": "1"}]}'])
+
+    assert len(llm.generate("지시", "입력", Items).items) == 1
+    assert llm.usage["retries"] == 1
 
 
 def test_transient_error_is_tried_again() -> None:
@@ -239,6 +288,8 @@ def test_request_still_running_at_the_limit_is_cancelled() -> None:
     assert error.value.code == "LLM_UNAVAILABLE"
     assert time.monotonic() - started < 1
     assert client.cancelled == len(client.calls) == 2
+    # OpenAI's reasoning models accept only this name for the output limit.
+    assert client.calls[0]["max_completion_tokens"] == 4096 and "max_tokens" not in client.calls[0]
 
 
 def test_reply_values_stay_out_of_logs_and_errors(caplog) -> None:
@@ -263,4 +314,30 @@ def test_extraction_gets_longer_limits_than_ask() -> None:
     ask, extraction = create_llm(settings), create_llm(settings, extraction=True)
 
     assert (ask.call_timeout, ask.total_timeout, ask.max_tokens) == (120, 240, 4096)
-    assert (extraction.call_timeout, extraction.total_timeout, extraction.max_tokens) == (420, 600, 16000)
+    assert (extraction.call_timeout, extraction.total_timeout, extraction.max_tokens) == (420, 600, 32000)
+
+
+def test_extraction_defaults_to_low_and_can_be_configured() -> None:
+    from app.core.config import Settings
+    from app.providers.llm import create_llm
+
+    same = Settings(llm_api_key="test", llm_reasoning_effort="low", llm_extraction_reasoning_effort=None)
+    split = Settings(llm_api_key="test", llm_reasoning_effort="low", llm_extraction_reasoning_effort="medium")
+
+    assert create_llm(same, extraction=True).reasoning_effort == "low"
+    default = Settings(llm_api_key="test")
+    assert (create_llm(default).reasoning_effort, create_llm(default, extraction=True).reasoning_effort) == ("medium", "low")
+    assert (create_llm(split).reasoning_effort, create_llm(split, extraction=True).reasoning_effort) == ("low", "medium")
+
+
+def test_key_parts_in_provider_errors_stay_out_of_logs() -> None:
+    # OpenAI and the gateway quote part of a wrong key in their error message.
+    openai = Exception("Error code: 401 - Incorrect API key provided: sk-proj-ab12****************wx89. "
+                       "You can find your API key at https://platform.openai.com/account/api-keys.")
+    litellm = Exception("Error code: 401 - LiteLLM Virtual Key expected. Received=sk-9****-key, expected 'sk-'.")
+    limit = Exception("Rate limit reached for gpt-6-luna in organization org-AbC123xyz on tokens per min.")
+
+    for exc in (openai, litellm, limit):
+        text = gateway.scrubbed(exc)
+        assert not any(part in text for part in ("ab12", "wx89", "sk-9", "AbC123")), text
+        assert "<숨김>" in text
